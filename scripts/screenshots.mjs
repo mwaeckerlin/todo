@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { chromium, expect } from '@playwright/test'
 
-const runtime = JSON.parse(await readFile('artifacts/demo.json', 'utf8'))
+const state = process.env.TODO_DEMO_STATE || 'artifacts'
+const runtime = JSON.parse(await readFile(`${state}/demo.json`, 'utf8'))
 const origin = new URL(runtime.url).origin
 const base = '/todo'
 const source = await readFile('tests/fixtures/opensource.md', 'utf8')
@@ -14,8 +15,8 @@ try {
   page.setDefaultTimeout(60000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
+  // Signed-out visitors go straight to Authentik's sign-in form.
   await page.goto(`${origin}${base}/`)
-  await page.getByRole('link', { name: 'Sign in with Authentik' }).click()
   await page.locator('input[name="uidField"]').fill('akadmin')
   await page.getByRole('button', { name: /Log in|Continue|Next/ }).click()
   const password = page.locator('ak-stage-password')
@@ -61,7 +62,7 @@ try {
     await page.screenshot({ path: `doc/screenshots/${file}.png`, fullPage: false })
   }
   assert.deepEqual(errors, [])
-  await writeFile('artifacts/opensource-screenshots.json', JSON.stringify({ url: page.url(), tasks: expected, views: ['Bubbles', 'Board', 'List'], viewport: { width: 2400, height: 1350 }, image: runtime.image_id, captured: new Date().toISOString() }, null, 2))
+  await writeFile(`${state}/opensource-screenshots.json`, JSON.stringify({ url: page.url(), tasks: expected, views: ['Bubbles', 'Board', 'List'], viewport: { width: 2400, height: 1350 }, image: runtime.image_id, captured: new Date().toISOString() }, null, 2))
   console.log(`Captured Bubbles, Board and List with ${expected} tasks: ${page.url()}`)
 } finally {
   await browser.close()

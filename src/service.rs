@@ -1,6 +1,5 @@
 use axum::{extract::{State, Path, Query, DefaultBodyLimit, ws::{WebSocketUpgrade, Message}}, http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response, Redirect}, routing::{get, post}, Json, Router};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::Utc;
 use jsonwebtoken::{DecodingKey, Validation, Algorithm, decode, decode_header, jwk::JwkSet};
 use sea_orm::{Database, DatabaseConnection, ConnectionTrait, TransactionTrait, Statement, Value, DbBackend, QueryResult};
 use serde::{Serialize, Deserialize};
@@ -9,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::{BTreeMap, HashMap, HashSet}, sync::Arc, time::Duration};
 use tokio::sync::broadcast;
 use utoipa::{OpenApi, ToSchema};
-use crate::{model::*, markdown};
+use crate::{calendar, model::*, markdown, settings::Settings};
 
 type Result<T> = std::result::Result<T, ApiError>;
 #[derive(Debug)]
@@ -34,6 +33,12 @@ fn hash(input: &str) -> String { URL_SAFE_NO_PAD.encode(Sha256::digest(input.as_
 pub struct App { db: DatabaseConnection, config: Arc<Config>, client: reqwest::Client, signal: broadcast::Sender<String>, rates:Arc<tokio::sync::Mutex<HashMap<std::net::IpAddr,(std::time::Instant,usize)>>>, renderer:Arc<crate::renderer::Renderer>, project_lock:Arc<tokio::sync::Mutex<()>> }
 struct Config { origin: String, base_path: String, issuer: String, identity_issuer: String, internal_oidc: String, client_id: String, client_secret: String, insecure: bool, ttl: i64, max_bytes: usize, ws_limit: usize, role_claim:String, role_map:HashMap<String,String>, subject_roles:HashMap<String,String>, sprint_days:u32, enforce_dependencies:bool, requests_per_minute:usize, max_tree_depth:usize }
 fn env(name: &str, fallback: &str) -> String { std::env::var(name).unwrap_or_else(|_| fallback.into()) }
+fn render_limit(value:&str)->std::result::Result<u64,String>{
+    match value.trim().parse::<u64>(){
+        Ok(seconds) if seconds>0&&std::time::Instant::now().checked_add(Duration::from_secs(seconds)).is_some()=>Ok(seconds),
+        _=>Err(format!("RENDER_SECONDS must be a whole number of seconds of at least one that this system can count to; it is {value:?}.")),
+    }
+}
 fn secret(name: &str) -> std::result::Result<String, Box<dyn std::error::Error>> {
     if let Ok(file) = std::env::var(format!("{name}_FILE")) { return Ok(std::fs::read_to_string(file)?.trim().into()); }
     Ok(env(name, ""))
@@ -65,7 +70,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ttl: env("SESSION_SECONDS", "28800").parse()?, max_bytes: env("MAX_REQUEST_BYTES", "16777216").parse()?,
         ws_limit: env("MAX_WEBSOCKETS", "1000").parse()?,
         role_claim:env("OIDC_ROLES_CLAIM","groups"),
-        role_map:serde_json::from_str(&env("OIDC_ROLE_MAP",r#"{"todo-admin":"admin","todo-editor":"editor","todo-reader":"reader"}"#))?,
+        role_map:serde_json::from_str(&env("OIDC_ROLE_MAP",r#"{"todo-admin":"admin","todo-manager":"manager","todo-editor":"editor","todo-reader":"reader"}"#))?,
         subject_roles:serde_json::from_str(&env("OIDC_SUBJECT_ROLES","{}"))?,
         sprint_days:env("SPRINT_DAYS","14").parse()?, enforce_dependencies:env("ENFORCE_DEPENDENCIES","true")=="true",
         requests_per_minute:env("REQUESTS_PER_MINUTE","6000").parse()?,
@@ -73,21 +78,26 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     if config.client_secret.is_empty() { return Err("OIDC_CLIENT_SECRET or OIDC_CLIENT_SECRET_FILE is required".into()); }
     if config.max_tree_depth==0{return Err("MAX_TREE_DEPTH must be at least one".into());}
+    let render_seconds=render_limit(&env("RENDER_SECONDS","60"))?;
     let mut database_url = secret("DATABASE_URL")?;
     if database_url.is_empty() { database_url = "sqlite://todo.db?mode=rwc".into(); }
     let db = Database::connect(&database_url).await?;
     for query in [
         "CREATE TABLE IF NOT EXISTS people (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL)",
+        "CREATE TABLE IF NOT EXISTS configuration (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL, version BIGINT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS sessions (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL, expires BIGINT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS projects (id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, state TEXT NOT NULL, version BIGINT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS events (id VARCHAR(64) PRIMARY KEY, project_id VARCHAR(64) NOT NULL, sequence BIGINT NOT NULL, task_id VARCHAR(64) NOT NULL, data TEXT NOT NULL, UNIQUE(project_id, sequence))",
     ] { let portable=if db.get_database_backend()==DbBackend::MySql{query.replace(" TEXT "," LONGTEXT ")}else{query.into()};db.execute(stmt(&db, &portable, vec![])).await?; }
+    let seed = if db.get_database_backend()==DbBackend::MySql { "INSERT IGNORE INTO configuration (id,data,version) VALUES (?,?,?)" } else { "INSERT INTO configuration (id,data,version) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING" };
+    db.execute(stmt(&db,seed,vec!["application".into(),serde_json::to_string(&Settings::default())?.into(),1_i64.into()])).await?;
     let (signal, _) = broadcast::channel(256);
-    let app = App { db, config: Arc::new(config), client: reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build()?, signal, rates:Arc::new(tokio::sync::Mutex::new(HashMap::new())), renderer:Arc::new(crate::renderer::Renderer::default()),project_lock:Arc::new(tokio::sync::Mutex::new(())) };
+    let app = App { db, config: Arc::new(config), client: reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build()?, signal, rates:Arc::new(tokio::sync::Mutex::new(HashMap::new())), renderer:Arc::new(crate::renderer::Renderer::new(Duration::from_secs(render_seconds))),project_lock:Arc::new(tokio::sync::Mutex::new(())) };
     let routes = Router::new()
         .route("/health", get(health))
         .route("/auth/login", get(login)).route("/auth/callback", get(callback)).route("/auth/logout", post(logout)).route("/auth/provider-logout",get(provider_logout))
         .route("/api/me", get(me)).route("/api/users", get(users))
+        .route("/api/settings", get(get_settings).post(save_settings))
         .route("/api/projects", get(projects).post(create_project))
         .route("/api/projects/{project}", get(project_info).post(rename_project).delete(delete_project))
         .route("/api/load", post(load_project))
@@ -156,10 +166,10 @@ fn cookie_value(config: &Config, name: &str, token: &str, seconds: i64) -> Strin
     format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{}", if config.insecure { "" } else { "; Secure" })
 }
 async fn put_session(a: &App, token: &str, data: JsonValue, ttl: i64) -> Result<()> {
-    a.db.execute(stmt(&a.db, "INSERT INTO sessions (id,data,expires) VALUES (?,?,?)", vec![hash(token).into(), data.to_string().into(), (Utc::now().timestamp()+ttl).into()])).await?; Ok(())
+    a.db.execute(stmt(&a.db, "INSERT INTO sessions (id,data,expires) VALUES (?,?,?)", vec![hash(token).into(), data.to_string().into(), (calendar::now_seconds()+ttl).into()])).await?; Ok(())
 }
 async fn read_session(a: &App, token: &str) -> Result<JsonValue> {
-    let row = a.db.query_one(stmt(&a.db, "SELECT data FROM sessions WHERE id=? AND expires>?", vec![hash(token).into(), Utc::now().timestamp().into()])).await?
+    let row = a.db.query_one(stmt(&a.db, "SELECT data FROM sessions WHERE id=? AND expires>?", vec![hash(token).into(), calendar::now_seconds().into()])).await?
         .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Sign in to continue.".into()))?;
     Ok(serde_json::from_str(&col(&row,"data")?)?)
 }
@@ -175,8 +185,61 @@ async fn authenticated_session(a: &App, headers: &HeaderMap, write: bool) -> Res
 }
 async fn session(a: &App, headers: &HeaderMap, write: bool) -> Result<Session> {
     let mut s=authenticated_session(a,headers,write).await?;
-    s.user.role=resolve_role(a,&s.subject,&s.groups)?;
+    assign_roles(a,&mut s.user,&s.subject,&s.groups).await?;
     Ok(s)
+}
+async fn read_settings(a:&App)->Result<Settings>{
+    let row=a.db.query_one(stmt(&a.db,"SELECT data FROM configuration WHERE id=?",vec!["application".into()])).await?;
+    row.map(|row|Ok(serde_json::from_str(&col(&row,"data")?)?)).unwrap_or_else(||Ok(Settings::default()))
+}
+fn require(user:&User,permission:&str)->Result<()>{if user.allows(permission){Ok(())}else{Err(forbidden())}}
+fn apply_roles(user:&mut User,subject:&str,groups:&[String],settings:&Settings,config:&Config)->Result<()>{
+    let override_role=config.subject_roles.get(subject);
+    user.roles=settings.roles.iter().filter(|role|override_role.map(|value|value==&role.id).unwrap_or_else(||role.groups.iter().any(|group|groups.contains(group)) || groups.iter().any(|group|config.role_map.get(group)==Some(&role.id)))).map(|role|role.id.clone()).collect();
+    if user.roles.is_empty(){return Err(ApiError(StatusCode::FORBIDDEN,"No application role is assigned. Contact an administrator.".into()));}
+    user.permissions=settings.roles.iter().filter(|role|user.roles.contains(&role.id)).flat_map(|role|role.permissions.clone()).collect();
+    user.permissions.sort();user.permissions.dedup();
+    user.role=if user.allows("administration.read"){"admin"}else if user.allows("tasks.update"){"editor"}else{"reader"}.into();
+    Ok(())
+}
+async fn assign_roles(a:&App,user:&mut User,subject:&str,groups:&[String])->Result<()>{apply_roles(user,subject,groups,&read_settings(a).await?,&a.config)}
+fn provider_links(config:&Config)->(String,String){
+    let prefix=config.issuer.split("/application/").next().unwrap_or(&config.issuer).trim_end_matches('/');
+    (env("AUTHENTIK_PROFILE_URL",&format!("{prefix}/if/user/#/settings")),env("AUTHENTIK_USERS_URL",&format!("{prefix}/if/admin/#/core/users")))
+}
+#[derive(serde::Serialize,utoipa::ToSchema)]
+struct SettingsResponse { configuration: Settings, permissions: Vec<String> }
+#[utoipa::path(get,path="/api/settings",security(("session"=[])),responses((status=200,body=SettingsResponse)))]
+async fn get_settings(State(a):State<App>,headers:HeaderMap)->Result<Json<SettingsResponse>>{
+    let s=session(&a,&headers,false).await?;
+    if !s.user.allows("configuration.read") && !s.user.allows("administration.update"){return Err(forbidden());}
+    Ok(Json(SettingsResponse{configuration:read_settings(&a).await?,permissions:crate::settings::permissions()}))
+}
+#[utoipa::path(post,path="/api/settings",request_body=Settings,security(("session"=[])),responses((status=200,body=Settings),(status=409,description="Configuration changed")))]
+async fn save_settings(State(a):State<App>,headers:HeaderMap,Json(mut next):Json<Settings>)->Result<Json<Settings>>{
+    let s=session(&a,&headers,true).await?;
+    next.valid().map_err(bad)?;
+    let _guard=a.project_lock.lock().await;
+    let current=read_settings(&a).await?;
+    if next.version!=current.version{return Err(conflict());}
+    if next.roles!=current.roles{require(&s.user,"administration.update")?;}
+    if next.statuses!=current.statuses || next.priorities!=current.priorities || next.border_color!=current.border_color{require(&s.user,"configuration.update")?;}
+    if !s.user.allows("configuration.update") && !s.user.allows("administration.update"){return Err(forbidden());}
+    let mut retained=s.user.clone();apply_roles(&mut retained,&s.subject,&s.groups,&next,&a.config)?;
+    if s.user.allows("configuration.update") && !retained.allows("configuration.update") || s.user.allows("administration.update") && !retained.allows("administration.update"){return Err(bad("Keep your Configuration and Administration permissions to retain access to settings."));}
+    for row in a.db.query_all(stmt(&a.db,"SELECT state FROM projects",vec![])).await?{
+        let state:ProjectState=serde_json::from_str(&col(&row,"state")?)?;
+        if state.tasks.iter().any(|task|next.status(&task.status).is_none() || !task.priority.is_empty() && !next.priorities.iter().any(|priority|priority.code==task.priority)){return Err(bad("A removed status or priority is still used by a task. Reassign those tasks first."));}
+    }
+    next.version+=1;
+    let tx=a.db.begin().await?;
+    let exists=tx.query_one(stmt(&tx,"SELECT version FROM configuration WHERE id=?",vec!["application".into()])).await?.is_some();
+    if exists{
+        let result=tx.execute(stmt(&tx,"UPDATE configuration SET data=?,version=? WHERE id=? AND version=?",vec![serde_json::to_string(&next)?.into(),next.version.into(),"application".into(),current.version.into()])).await?;
+        if result.rows_affected()!=1{return Err(conflict());}
+    }else{tx.execute(stmt(&tx,"INSERT INTO configuration (id,data,version) VALUES (?,?,?)",vec!["application".into(),serde_json::to_string(&next)?.into(),next.version.into()])).await?;}
+    insert_event(&tx,&History{id:random(),project_id:"configuration".into(),sequence:next.version,task_id:String::new(),actor:s.user.person(),at:stamp(),action:"configuration_changed".into(),fields:differences(&json!(current),&json!(next)),before:json!(current),after:json!(next),imported_by:None,source_revision_id:None}).await?;
+    tx.commit().await?;let _=a.signal.send("configuration".into());Ok(Json(next))
 }
 fn check_origin(a: &App, headers: &HeaderMap) -> Result<()> {
     if headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(&a.config.origin) { return Err(forbidden()); } Ok(())
@@ -235,9 +298,7 @@ async fn begin_login(a: &App) -> Result<Response> {
 struct Callback { code: Option<String>, state: Option<String>, error: Option<String> }
 #[derive(Clone, Deserialize)]
 struct Claims { sub: String, preferred_username: Option<String>, nonce: Option<String>, #[serde(flatten)] extra:HashMap<String,JsonValue> }
-fn resolve_role(a:&App,subject:&str,groups:&[String])->Result<String>{
-    configured_role(subject,groups,&a.config.role_map,&a.config.subject_roles)
-}
+#[cfg(test)]
 fn configured_role(subject:&str,groups:&[String],role_map:&HashMap<String,String>,subject_roles:&HashMap<String,String>)->Result<String>{
     let mapped=groups.iter().filter_map(|g|role_map.get(g)).min_by_key(|r|match r.as_str(){"admin"=>0,"editor"=>1,_=>2}).cloned();
     let role=subject_roles.get(subject).cloned().or(mapped).unwrap_or_else(||"none".into());
@@ -274,17 +335,18 @@ async fn complete_login(a: &App, headers: &HeaderMap, q: Callback) -> Result<Res
     let claims = verify_id(&a,&d,tokens["id_token"].as_str().ok_or_else(||bad("No ID token was returned."))?).await?;
     if claims.nonce.as_deref() != flow["nonce"].as_str() || claims.nonce.is_none() { return Err(bad("The identity token nonce does not match.")); }
     let groups=claims.extra.get(&a.config.role_claim).and_then(|v|v.as_array()).map(|v|v.iter().filter_map(|g|g.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
-    let role=resolve_role(&a,&claims.sub,&groups)?;
-    let user = User { id: hash(&format!("{}\0{}",a.config.identity_issuer,claims.sub)), username: claims.preferred_username.unwrap_or_else(||claims.sub.clone()),role };
+    let authentik_admin=claims.extra.get("is_superuser").and_then(JsonValue::as_bool).unwrap_or(false)||groups.iter().any(|group|group=="authentik Admins");
+    let mut user = User { id: hash(&format!("{}\0{}",a.config.identity_issuer,claims.sub)), username: claims.preferred_username.unwrap_or_else(||claims.sub.clone()),authentik_admin,..Default::default() };
+    assign_roles(a,&mut user,&claims.sub,&groups).await?;
     if user.username.is_empty() || user.username.chars().any(|c| c.is_control() || "[],#".contains(c)) { return Err(bad("The identity provider username contains unsupported task-format characters.")); }
     let tx = a.db.begin().await?;
     if tx.query_one(stmt(&tx,"SELECT id FROM people WHERE id=?",vec![user.id.clone().into()])).await?.is_some() {
-        tx.execute(stmt(&tx,"UPDATE people SET data=? WHERE id=?",vec![serde_json::to_string(&user)?.into(),user.id.clone().into()])).await?;
-    } else { tx.execute(stmt(&tx,"INSERT INTO people (id,data) VALUES (?,?)",vec![user.id.clone().into(),serde_json::to_string(&user)?.into()])).await?; }
+        tx.execute(stmt(&tx,"UPDATE people SET data=? WHERE id=?",vec![serde_json::to_string(&user.person())?.into(),user.id.clone().into()])).await?;
+    } else { tx.execute(stmt(&tx,"INSERT INTO people (id,data) VALUES (?,?)",vec![user.id.clone().into(),serde_json::to_string(&user.person())?.into()])).await?; }
     tx.commit().await?;
     let session_token = random();
     put_session(&a,&session_token,serde_json::to_value(Session{user,csrf:random(),subject:claims.sub,groups})?,a.config.ttl).await?;
-    a.db.execute(stmt(&a.db,"DELETE FROM sessions WHERE expires<?",vec![Utc::now().timestamp().into()])).await?;
+    a.db.execute(stmt(&a.db,"DELETE FROM sessions WHERE expires<?",vec![calendar::now_seconds().into()])).await?;
     let mut response = Redirect::to(&format!("{}/",a.config.base_path)).into_response();
     response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_session",&session_token,a.config.ttl).parse().unwrap());
     response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_login","",0).parse().unwrap()); Ok(response)
@@ -313,13 +375,19 @@ fn authentication_error(a:&App,headers:&HeaderMap,error:ApiError)->Response{
 }
 #[utoipa::path(get, path="/api/me", security(("session"=[])), responses((status=200,description="Current user and CSRF token"),(status=401,description="Sign-in required")))]
 async fn me(State(a): State<App>, headers: HeaderMap) -> Result<Json<JsonValue>> {
-    let s = session(&a,&headers,false).await?;let token=cookie(&headers,"todo_session").unwrap();let row=a.db.query_one(stmt(&a.db,"SELECT expires FROM sessions WHERE id=?",vec![hash(&token).into()])).await?.ok_or_else(||ApiError(StatusCode::UNAUTHORIZED,"Sign in to continue.".into()))?;let expires:i64=row.try_get("","expires")?; Ok(Json(json!({"session_expires_at":expires*1000,"server_time":Utc::now().timestamp_millis(),"user":s.user,"csrf_token":s.csrf,"identity":{"issuer":a.config.issuer,"subject":s.subject},"settings":{"sprint_days":a.config.sprint_days,"enforce_dependencies":a.config.enforce_dependencies}})))
+    let s = session(&a,&headers,false).await?;let token=cookie(&headers,"todo_session").unwrap();let row=a.db.query_one(stmt(&a.db,"SELECT expires FROM sessions WHERE id=?",vec![hash(&token).into()])).await?.ok_or_else(||ApiError(StatusCode::UNAUTHORIZED,"Sign in to continue.".into()))?;let expires:i64=row.try_get("","expires")?;
+    let (profile,users)=provider_links(&a.config);
+    Ok(Json(json!({"session_expires_at":expires*1000,"server_time":calendar::now_millis(),"user":s.user,"csrf_token":s.csrf,"identity":{"issuer":a.config.issuer,"subject":s.subject},"authentik":{"profile":profile,"users":if s.user.authentik_admin{Some(users)}else{None}},"configuration":read_settings(&a).await?.workflow(),"settings":{"sprint_days":a.config.sprint_days,"enforce_dependencies":a.config.enforce_dependencies}})))
 }
-async fn all_users(a: &App) -> Result<Vec<User>> {
+async fn all_users(a: &App) -> Result<Vec<Person>> {
     a.db.query_all(stmt(&a.db,"SELECT data FROM people",vec![])).await?.iter().map(|r|Ok(serde_json::from_str(&col(r,"data")?)?)).collect()
 }
-#[utoipa::path(get, path="/api/users", security(("session"=[])), responses((status=200,body=[User])))]
-async fn users(State(a): State<App>, headers: HeaderMap) -> Result<Json<Vec<User>>> { session(&a,&headers,false).await?; Ok(Json(all_users(&a).await?)) }
+#[utoipa::path(get, path="/api/users", security(("session"=[])), responses((status=200,body=[Person])))]
+async fn users(State(a): State<App>, headers: HeaderMap) -> Result<Json<Vec<Person>>> {
+    let s=session(&a,&headers,false).await?;
+    if !s.user.allows("tasks.read") && !s.user.allows("user-management.read"){return Err(forbidden());}
+    Ok(Json(all_users(&a).await?))
+}
 
 struct Loaded { id: String, name: String, state: ProjectState, version: i64, role: String }
 fn document_heading(preamble:&str)->Option<(std::ops::Range<usize>,String)>{
@@ -345,8 +413,10 @@ async fn load(a: &App, id: &str, user: &User, write: bool) -> Result<Loaded> {
     let row = a.db.query_one(stmt(&a.db,"SELECT name,state,version FROM projects WHERE id=?",vec![id.into()])).await?.ok_or_else(missing)?;
     let mut state: ProjectState = serde_json::from_str(&col(&row,"state")?)?;
     let (name,preamble)=project_metadata(&state.preamble,&col(&row,"name")?);state.preamble=preamble;
-    let role = if user.role=="admin" {"admin".into()} else {state.members.get(&user.id).ok_or_else(forbidden)?;user.role.clone()};
-    if write && role == "reader" { return Err(forbidden()); }
+    // Due dates stored before normalisation, such as `2026-1-5`, read as `YYYY-MM-DD`; a year outside 0 to 9999 stays as stored.
+    for task in &mut state.tasks{if let Some(date)=task.due_date.as_deref().and_then(|value|calendar::date(value,"-")).filter(|date|(0..=9999).contains(&date.0)){task.due_date=Some(calendar::iso(date));}}
+    let role = if user.allows("administration.read") {"admin".into()} else {state.members.get(&user.id).ok_or_else(forbidden)?;user.role.clone()};
+    require(user,if write{"tasks.update"}else{"projects.read"})?;
     Ok(Loaded{id:id.into(),name,state,version:row.try_get("","version")?,role})
 }
 async fn project_named(a:&App,name:&str)->Result<Option<String>>{
@@ -366,7 +436,7 @@ struct LoadProject { source:String, expected_versions:BTreeMap<String,i64> }
 #[utoipa::path(post,path="/api/load",request_body=LoadProject,security(("session"=[])),responses((status=200,description="Created or merged project selected by document title"),(status=403,description="Project access or administrator required"),(status=409,description="Project changed since file selection")))]
 async fn load_project(State(a):State<App>,headers:HeaderMap,Json(body):Json<LoadProject>)->Result<Json<JsonValue>>{
     let s=session(&a,&headers,true).await?;
-    if s.user.role=="reader"{return Err(forbidden());}
+    require(&s.user,"tasks.update")?;
     let source=body.source.trim_start_matches('\u{feff}');
     let json=source.trim_start().starts_with('{')||source.trim_start().starts_with('[');
     let document=if json{Some(serde_json::from_str::<JsonValue>(source).map_err(|_|bad("The JSON file could not be read. Correct its syntax and load it again."))?)}else{None};
@@ -374,7 +444,7 @@ async fn load_project(State(a):State<App>,headers:HeaderMap,Json(body):Json<Load
         let preamble=document["state"]["preamble"].as_str().unwrap_or("");
         document_heading(preamble).map(|(_,name)|name).or_else(||document["name"].as_str().map(str::to_owned))
     }else{
-        let parsed=markdown::parse(source,&HashMap::new()).map_err(bad)?;
+        let parsed=markdown::parse_with_settings(source,&HashMap::new(),&read_settings(&a).await?).map_err(bad)?;
         document_heading(&parsed.preamble).map(|(_,name)|name)
     }.ok_or_else(||bad("The file needs a project title. Add a Markdown heading (# Project name) or a JSON project name."))?;
     let name=name.trim().to_owned();validate_project_name(&name)?;
@@ -386,7 +456,7 @@ async fn load_project(State(a):State<App>,headers:HeaderMap,Json(body):Json<Load
         if body.expected_versions.get(&id)!=Some(&p.version){return Err(conflict());}
         p
     }else{
-        if s.user.role!="admin"{return Err(forbidden());}
+        require(&s.user,"projects.create")?;
         let mut members=BTreeMap::new();members.insert(s.user.id.clone(),"member".into());
         Loaded{id:uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL,format!("todo-project:{name}").as_bytes()).to_string(),name,state:ProjectState{members,..Default::default()},version:1,role:"admin".into()}
     };
@@ -407,7 +477,7 @@ async fn save_import(a:&App,p:&Loaded,user:&User,events:&[History],new_project:b
     let version=p.version+events.len() as i64;
     if new_project{
         tx.execute(stmt(&tx,"INSERT INTO projects (id,name,state,version) VALUES (?,?,?,?)",vec![p.id.clone().into(),p.name.clone().into(),serde_json::to_string(&p.state)?.into(),version.into()])).await?;
-        insert_event(&tx,&History{id:random(),project_id:p.id.clone(),sequence:1,task_id:String::new(),actor:user.clone(),at:stamp(),action:"project_created".into(),fields:vec!["name".into()],before:JsonValue::Null,after:json!({"name":p.name}),imported_by:None,source_revision_id:None}).await?;
+        insert_event(&tx,&History{id:random(),project_id:p.id.clone(),sequence:1,task_id:String::new(),actor:user.person(),at:stamp(),action:"project_created".into(),fields:vec!["name".into()],before:JsonValue::Null,after:json!({"name":p.name}),imported_by:None,source_revision_id:None}).await?;
     }else{
         let changed=tx.execute(stmt(&tx,"UPDATE projects SET name=?,state=?,version=? WHERE id=? AND version=?",vec![p.name.clone().into(),serde_json::to_string(&p.state)?.into(),version.into(),p.id.clone().into(),p.version.into()])).await?;
         if changed.rows_affected()!=1{return Err(conflict());}
@@ -420,8 +490,8 @@ async fn save_import(a:&App,p:&Loaded,user:&User,events:&[History],new_project:b
 struct DeleteProject { expected_sequence:i64 }
 #[utoipa::path(delete,path="/api/projects/{project}",params(("project"=String,Path)),request_body=DeleteProject,security(("session"=[])),responses((status=200,description="Project and its complete history deleted"),(status=403,description="Administrator required"),(status=409,description="Project changed")))]
 async fn delete_project(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Json(body):Json<DeleteProject>)->Result<Json<JsonValue>>{
-    let s=session(&a,&headers,true).await?;if s.user.role!="admin"{return Err(forbidden());}
-    let _guard=a.project_lock.lock().await;let p=load(&a,&id,&s.user,true).await?;
+    let s=session(&a,&headers,true).await?;require(&s.user,"projects.delete")?;
+    let _guard=a.project_lock.lock().await;let p=load(&a,&id,&s.user,false).await?;
     if body.expected_sequence!=p.version{return Err(conflict());}
     let tx=a.db.begin().await?;
     let deleted=tx.execute(stmt(&tx,"DELETE FROM projects WHERE id=? AND version=?",vec![id.clone().into(),p.version.into()])).await?;
@@ -431,10 +501,10 @@ async fn delete_project(State(a):State<App>,headers:HeaderMap,Path(id):Path<Stri
 }
 #[utoipa::path(get, path="/api/projects", security(("session"=[])), responses((status=200,body=[Project])))]
 async fn projects(State(a): State<App>, headers: HeaderMap) -> Result<Json<Vec<Project>>> {
-    let s = session(&a,&headers,false).await?; let mut result = vec![];
+    let s = session(&a,&headers,false).await?;require(&s.user,"projects.read")?; let mut result = vec![];
     for row in a.db.query_all(stmt(&a.db,"SELECT id,name,state,version FROM projects ORDER BY name",vec![])).await? {
         let state: ProjectState = serde_json::from_str(&col(&row,"state")?)?;
-        if s.user.role=="admin"||state.members.contains_key(&s.user.id) { result.push(Project{id:col(&row,"id")?,name:project_metadata(&state.preamble,&col(&row,"name")?).0,role:s.user.role.clone(),sequence:row.try_get("","version")?}); }
+        if s.user.allows("administration.read")||state.members.contains_key(&s.user.id) { result.push(Project{id:col(&row,"id")?,name:project_metadata(&state.preamble,&col(&row,"name")?).0,role:s.user.role.clone(),sequence:row.try_get("","version")?}); }
     } Ok(Json(result))
 }
 #[derive(Deserialize,ToSchema)]
@@ -442,13 +512,13 @@ struct NewProject { name: String }
 #[utoipa::path(post,path="/api/projects",request_body=NewProject,security(("session"=[])),responses((status=200,body=Project)))]
 async fn create_project(State(a): State<App>, headers: HeaderMap, Json(body): Json<NewProject>) -> Result<Json<Project>> {
     let s = session(&a,&headers,true).await?;
-    if s.user.role!="admin"{return Err(forbidden());}
+    require(&s.user,"projects.create")?;
     let _guard=a.project_lock.lock().await;
     let name=body.name.trim().to_owned();validate_project_name(&name)?;
     if project_named(&a,&name).await?.is_some(){return Err(ApiError(StatusCode::CONFLICT,"A project with this title already exists. Load its document to merge changes.".into()));}
     let id = uuid::Uuid::new_v4().to_string(); let mut members = BTreeMap::new(); members.insert(s.user.id.clone(),"member".into());
     let state = ProjectState{members,preamble:format!("# {}",heading_text(&name)),..Default::default()};
-    let event = History{id:random(),project_id:id.clone(),sequence:1,task_id:String::new(),actor:s.user,at:stamp(),action:"project_created".into(),fields:vec!["name".into(),"preamble".into()],before:JsonValue::Null,after:json!({"name":name,"preamble":state.preamble}),imported_by:None,source_revision_id:None};
+    let event = History{id:random(),project_id:id.clone(),sequence:1,task_id:String::new(),actor:s.user.person(),at:stamp(),action:"project_created".into(),fields:vec!["name".into(),"preamble".into()],before:JsonValue::Null,after:json!({"name":name,"preamble":state.preamble}),imported_by:None,source_revision_id:None};
     let tx = a.db.begin().await?;
     tx.execute(stmt(&tx,"INSERT INTO projects (id,name,state,version) VALUES (?,?,?,?)",vec![id.clone().into(),name.clone().into(),serde_json::to_string(&state)?.into(),1i64.into()])).await?;
     insert_event(&tx,&event).await?; tx.commit().await?;
@@ -458,14 +528,16 @@ async fn create_project(State(a): State<App>, headers: HeaderMap, Json(body): Js
 struct Snapshot { #[serde(flatten)] project:Project, tasks:Vec<Task>, sprints:Vec<Sprint>, members:BTreeMap<String,String>, preamble:String }
 #[utoipa::path(get,path="/api/projects/{project}",params(("project"=String,Path)),security(("session"=[])),responses((status=200,body=Snapshot)))]
 async fn project_info(State(a): State<App>,headers:HeaderMap,Path(id):Path<String>) -> Result<Json<Snapshot>> {
-    let s=session(&a,&headers,false).await?; let p=load(&a,&id,&s.user,false).await?; Ok(Json(Snapshot{project:Project{id:p.id,name:p.name,role:p.role,sequence:p.version},tasks:p.state.tasks,sprints:p.state.sprints,members:p.state.members,preamble:p.state.preamble}))
+    let s=session(&a,&headers,false).await?; let p=load(&a,&id,&s.user,false).await?;
+    let read_tasks=s.user.allows("tasks.read");
+    Ok(Json(Snapshot{project:Project{id:p.id,name:p.name,role:p.role,sequence:p.version},tasks:if read_tasks{p.state.tasks}else{vec![]},sprints:if read_tasks{p.state.sprints}else{vec![]},members:if s.user.allows("user-management.read"){p.state.members}else{BTreeMap::new()},preamble:if read_tasks{p.state.preamble}else{String::new()}}))
 }
 #[derive(Deserialize,ToSchema)]
 struct RenameProject { name:String, expected_sequence:i64 }
 #[utoipa::path(post,path="/api/projects/{project}",params(("project"=String,Path)),request_body=RenameProject,security(("session"=[])),responses((status=200,body=Project),(status=409,description="The project changed")))]
 async fn rename_project(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Json(body):Json<RenameProject>)->Result<Json<Project>>{
-    let s=session(&a,&headers,true).await?;if s.user.role!="admin"{return Err(forbidden());}
-    let _guard=a.project_lock.lock().await;let mut p=load(&a,&id,&s.user,true).await?;
+    let s=session(&a,&headers,true).await?;require(&s.user,"projects.update")?;
+    let _guard=a.project_lock.lock().await;let mut p=load(&a,&id,&s.user,false).await?;
     if body.expected_sequence!=p.version{return Err(conflict());}
     let name=body.name.trim().to_owned();validate_project_name(&name)?;
     if project_named(&a,&name).await?.is_some_and(|other|other!=id){return Err(ApiError(StatusCode::CONFLICT,"A project with this title already exists. Choose a different title.".into()));}
@@ -477,14 +549,14 @@ async fn rename_project(State(a):State<App>,headers:HeaderMap,Path(id):Path<Stri
 }
 #[utoipa::path(get,path="/api/projects/{project}/members",params(("project"=String,Path)),security(("session"=[])),responses((status=200,description="Project user IDs and roles")))]
 async fn members(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>) -> Result<Json<BTreeMap<String,String>>> {
-    let s=session(&a,&headers,false).await?; Ok(Json(load(&a,&id,&s.user,false).await?.state.members))
+    let s=session(&a,&headers,false).await?;require(&s.user,"user-management.read")?; Ok(Json(load(&a,&id,&s.user,false).await?.state.members))
 }
 #[derive(Deserialize,ToSchema)]
 struct MemberChange { user_id:String, role:String, expected_sequence:i64 }
 #[utoipa::path(post,path="/api/projects/{project}/members",params(("project"=String,Path)),request_body=MemberChange,security(("session"=[])),responses((status=200,body=History),(status=403,description="Administrator required")))]
 async fn set_member(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Json(body):Json<MemberChange>) -> Result<Json<History>> {
-    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,true).await?;
-    if p.role!="admin" { return Err(forbidden()); }
+    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,false).await?;
+    require(&s.user,"user-management.update")?;
     if body.expected_sequence!=p.version{return Err(conflict());}
     if !["member","remove"].contains(&body.role.as_str()) {return Err(bad("Choose member or remove. Roles are assigned by the identity provider or environment configuration."));}
     if !all_users(&a).await?.iter().any(|u|u.id==body.user_id) {return Err(bad("The selected user must sign in once before being added."));}
@@ -497,7 +569,7 @@ async fn insert_event<C:ConnectionTrait>(db:&C,event:&History)->Result<()> {
     db.execute(stmt(db,"INSERT INTO events (id,project_id,sequence,task_id,data) VALUES (?,?,?,?,?)",vec![event.id.clone().into(),event.project_id.clone().into(),event.sequence.into(),event.task_id.clone().into(),serde_json::to_string(event)?.into()])).await?;Ok(())
 }
 async fn commit(a:&App,p:&Loaded,user:&User,action:&str,task_id:&str,before:JsonValue,after:JsonValue,fields:Vec<String>)->Result<History> {
-    let e=History{id:random(),project_id:p.id.clone(),sequence:p.version+1,task_id:task_id.into(),actor:user.clone(),at:stamp(),action:action.into(),fields,before,after,imported_by:None,source_revision_id:None};
+    let e=History{id:random(),project_id:p.id.clone(),sequence:p.version+1,task_id:task_id.into(),actor:user.person(),at:stamp(),action:action.into(),fields,before,after,imported_by:None,source_revision_id:None};
     let tx=a.db.begin().await?;
     let changed=tx.execute(stmt(&tx,"UPDATE projects SET name=?,state=?,version=? WHERE id=? AND version=?",vec![p.name.clone().into(),serde_json::to_string(&p.state)?.into(),e.sequence.into(),p.id.clone().into(),p.version.into()])).await?;
     if changed.rows_affected()!=1 {return Err(conflict());}
@@ -505,16 +577,16 @@ async fn commit(a:&App,p:&Loaded,user:&User,action:&str,task_id:&str,before:Json
 }
 #[utoipa::path(get,path="/api/projects/{project}/tasks",params(("project"=String,Path)),security(("session"=[])),responses((status=200,body=[Task])))]
 async fn tasks(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Vec<Task>>> {
-    let s=session(&a,&headers,false).await?;Ok(Json(load(&a,&id,&s.user,false).await?.state.tasks))
+    let s=session(&a,&headers,false).await?;require(&s.user,"tasks.read")?;Ok(Json(load(&a,&id,&s.user,false).await?.state.tasks))
 }
 fn validate(task:&Task,others:&[Task],maximum:usize)->Result<()> {
     if uuid::Uuid::parse_str(&task.id).is_err(){return Err(bad("The internal task ID must be a UUID."));}
     if task.title.trim().is_empty() || task.description.trim().is_empty() {return Err(bad("Title and description are required."));}
     if [&task.title,&task.description,&task.reference].iter().any(|s|s.contains(['\n','\r'])) {return Err(bad("Title, description and identifier must each fit on one line."));}
-    if !STATUSES.contains(&task.status.as_str()) || !["","H","M","L"].contains(&task.priority.as_str()) || task.complexity>9 {return Err(bad("Choose a supported status, priority and complexity from zero to nine."));}
+    if task.complexity>9 {return Err(bad("Choose a supported status, priority and complexity from zero to nine."));}
     if task.reference.is_empty() || task.reference.chars().any(|c|c.is_whitespace() || "#[]".contains(c)) {return Err(bad("The task identifier must contain no spaces, brackets or hash."));}
     if others.iter().any(|t|t.id!=task.id && t.reference==task.reference) {return Err(bad("This task identifier is already used in the project."));}
-    if let Some(d)=&task.due_date {if chrono::NaiveDate::parse_from_str(d,"%Y-%m-%d").is_err(){return Err(bad("Choose a valid due date."));}}
+    if let Some(d)=&task.due_date {if calendar::date(d,"-").is_none(){return Err(bad("Choose a valid due date."));}}
     let mut current=task.parent_id.clone();let mut seen=HashSet::new();
     while let Some(id)=current {
         if id==task.id || !seen.insert(id.clone()) {return Err(bad("Moving this task would create a cycle."));}
@@ -530,11 +602,19 @@ fn validate(task:&Task,others:&[Task],maximum:usize)->Result<()> {
     markdown::validate_details(&task.details).map_err(bad)?;
     Ok(())
 }
-fn validate_owners(task:&Task,users:&[User])->Result<()> {
+/// Writes the due date as `YYYY-MM-DD`, the form the Markdown export and the renderer read; a year outside 0 to 9999 has no such form.
+fn normalise_due(task:&mut Task)->Result<()> {
+    if let Some(value)=&task.due_date{
+        let date=calendar::date(value,"-").filter(|date|(0..=9999).contains(&date.0)).ok_or_else(||bad("Choose a valid due date with a year from 0 to 9999."))?;
+        task.due_date=Some(calendar::iso(date));
+    }
+    Ok(())
+}
+fn validate_owners(task:&Task,users:&[Person])->Result<()> {
     if task.owners.iter().any(|id|!users.iter().any(|user|&user.id==id)){return Err(bad("Choose owners from users who have signed in."));}
     Ok(())
 }
-fn owner_by_name<'a>(name:&str,users:&'a[User])->Result<Option<&'a User>> {
+fn owner_by_name<'a>(name:&str,users:&'a[Person])->Result<Option<&'a Person>> {
     let mut matches=users.iter().filter(|user|user.username==name);let first=matches.next();
     if matches.next().is_some(){return Err(bad(format!("The username {name} matches more than one remembered identity. Sign in again with renamed accounts or use JSON with stable user IDs.")));}
     Ok(first)
@@ -550,8 +630,10 @@ fn validate_planning(_a:&App,task:&Task,state:&ProjectState)->Result<()> {
     }
     Ok(())
 }
-fn validate_transition(a:&App,task:&Task,state:&ProjectState,previous:Option<&Task>)->Result<()> {
-    if a.config.enforce_dependencies && previous.is_none_or(|old|old.status!=task.status) && ["in_work","done"].contains(&task.status.as_str()) && task.depends_on.iter().any(|id|state.tasks.iter().find(|t|&t.id==id).is_some_and(|t|t.status!="done")) {
+async fn validate_transition(a:&App,task:&Task,state:&ProjectState,previous:Option<&Task>)->Result<()> {
+    let settings=read_settings(a).await?;
+    if settings.status(&task.status).is_none() || !task.priority.is_empty() && !settings.priorities.iter().any(|priority|priority.code==task.priority){return Err(bad("Choose a configured status and priority."));}
+    if a.config.enforce_dependencies && previous.is_none_or(|old|old.status!=task.status) && (task.status=="in_work" || settings.status(&task.status).is_some_and(|status|status.completed && status.id!="dropped")) && task.depends_on.iter().any(|id|state.tasks.iter().find(|t|&t.id==id).is_some_and(|t|!settings.status(&t.status).is_some_and(|status|status.completed && status.id!="dropped"))) {
         return Err(bad("Complete the dependencies before starting or completing this task."));
     }
     Ok(())
@@ -561,8 +643,28 @@ struct SaveTask { task:Task, expected_version:u64 }
 fn differences(before:&JsonValue,after:&JsonValue)->Vec<String>{
     after.as_object().map(|m|m.keys().filter(|k|!["version","updated_at"].contains(&k.as_str()) && before.get(*k)!=after.get(*k)).cloned().collect()).unwrap_or_default()
 }
+fn import_changes(user:&User,before:&[Task],after:&[Task])->Result<Vec<JsonValue>>{
+    let mut changes=vec![];
+    for task in after {
+        let previous=before.iter().find(|old|old.id==task.id);
+        let old=serde_json::to_value(previous)?;let new=serde_json::to_value(task)?;
+        let fields=differences(&old,&new);
+        if fields.is_empty(){continue;}
+        require(user,if previous.is_none(){"tasks.create"}else{"tasks.update"})?;
+        let removed=task.archived&&previous.is_some_and(|old|!old.archived);
+        if removed{require(user,"tasks.delete")?;}
+        changes.push(json!({"id":task.id,"reference":task.reference,"title":task.title,"kind":if removed{"removed"}else if previous.is_none(){"added"}else{"changed"},"fields":fields,"before":old,"after":new}));
+    }
+    Ok(changes)
+}
+fn import_revision(p:&Loaded,user:&User,changes:Vec<JsonValue>,before:JsonValue,format:&str,offset:usize)->History{
+    History{id:random(),project_id:p.id.clone(),sequence:p.version+offset as i64+1,task_id:String::new(),actor:user.person(),at:stamp(),action:"import_completed".into(),fields:vec!["tasks".into(),"name".into(),"preamble".into(),"sprints".into()],before,after:json!({"name":p.name,"preamble":p.state.preamble,"sprints":p.state.sprints,"format":format,"changes":changes}),imported_by:None,source_revision_id:None}
+}
 async fn save(a:&App,user:&User,p:&mut Loaded,mut task:Task,expected:u64,create:bool)->Result<Task>{
+    require(user,if create{"tasks.create"}else{"tasks.update"})?;
+    task.next_week=false;normalise_due(&mut task)?;
     let previous=p.state.tasks.iter().find(|t|t.id==task.id).cloned();
+    if task.archived && previous.as_ref().is_some_and(|old|!old.archived){require(user,"tasks.delete")?;}
     if create {if let Some(old)=&previous{
         let mut retry=task.clone();retry.version=old.version;retry.updated_at=old.updated_at.clone();retry.owners.sort();retry.owners.dedup();
         if expected==0&&retry==*old{return Ok(old.clone());}return Err(conflict());
@@ -572,7 +674,7 @@ async fn save(a:&App,user:&User,p:&mut Loaded,mut task:Task,expected:u64,create:
     let known=all_users(a).await?;
     validate_owners(&task,&known)?;
     task.owners.sort();task.owners.dedup();task.version=expected+1;task.updated_at=stamp();
-    validate(&task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(a,&task,&p.state)?;validate_transition(a,&task,&p.state,previous.as_ref())?;
+    validate(&task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(a,&task,&p.state)?;validate_transition(a,&task,&p.state,previous.as_ref()).await?;
     let before=serde_json::to_value(previous)?;let after=serde_json::to_value(&task)?;
     let fields=differences(&before,&after);
     if create{p.state.tasks.push(task.clone());}else{*p.state.tasks.iter_mut().find(|t|t.id==task.id).unwrap()=task.clone();}
@@ -580,7 +682,7 @@ async fn save(a:&App,user:&User,p:&mut Loaded,mut task:Task,expected:u64,create:
 }
 #[utoipa::path(post,path="/api/projects/{project}/tasks",params(("project"=String,Path)),request_body=SaveTask,security(("session"=[])),responses((status=200,body=Task),(status=409,description="Concurrent change")))]
 async fn create_task(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Json(body):Json<SaveTask>)->Result<Json<Task>>{
-    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,true).await?;
+    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,false).await?;
     let mut task=body.task;if task.id.is_empty(){task.id=uuid::Uuid::new_v4().to_string();}if task.reference.is_empty(){task.reference=format!("task-{}",task.id);}
     Ok(Json(save(&a,&s.user,&mut p,task,body.expected_version,true).await?))
 }
@@ -628,7 +730,7 @@ async fn move_task(State(a):State<App>,headers:HeaderMap,Path((id,task_id)):Path
     let updated=tx.execute(stmt(&tx,"UPDATE projects SET state=?,version=? WHERE id=? AND version=?",vec![serde_json::to_string(&p.state)?.into(),(p.version+changes.len() as i64).into(),p.id.clone().into(),p.version.into()])).await?;
     if updated.rows_affected()!=1{return Err(conflict());}
     for (index,(task,before,after,fields)) in changes.iter().enumerate(){
-        insert_event(&tx,&History{id:random(),project_id:p.id.clone(),sequence:p.version+index as i64+1,task_id:task.id.clone(),actor:s.user.clone(),at:stamp(),action:"task_moved".into(),fields:fields.clone(),before:before.clone(),after:after.clone(),imported_by:None,source_revision_id:None}).await?;
+        insert_event(&tx,&History{id:random(),project_id:p.id.clone(),sequence:p.version+index as i64+1,task_id:task.id.clone(),actor:s.user.person(),at:stamp(),action:"task_moved".into(),fields:fields.clone(),before:before.clone(),after:after.clone(),imported_by:None,source_revision_id:None}).await?;
     }
     tx.commit().await?;let _=a.signal.send(p.id);Ok(Json(changes.into_iter().map(|(task,_,_,_)|task).collect()))
 }
@@ -648,8 +750,10 @@ async fn revert(State(a):State<App>,headers:HeaderMap,Path((id,task_id)):Path<(S
         value[field]=revision.after.get(field).ok_or_else(||bad("This revision contains no task snapshot."))?.clone();
     }
     let mut task:Task=serde_json::from_value(value)?;
+    task.next_week=false;normalise_due(&mut task)?;
+    if task.archived&&!current.archived{require(&s.user,"tasks.delete")?;}
     validate_owners(&task,&all_users(&a).await?).map_err(|_|bad("This revision contains owners who have not signed in here. Sign in with those identities or restore fields other than owners."))?;
-    task.version=current.version+1;task.updated_at=stamp();validate(&task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,&task,&p.state)?;validate_transition(&a,&task,&p.state,Some(&current))?;
+    task.version=current.version+1;task.updated_at=stamp();validate(&task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,&task,&p.state)?;validate_transition(&a,&task,&p.state,Some(&current)).await?;
     *p.state.tasks.iter_mut().find(|t|t.id==task_id).unwrap()=task.clone();
     commit(&a,&p,&s.user,"task_restored",&task_id,serde_json::to_value(current)?,serde_json::to_value(&task)?,body.fields).await?;Ok(Json(task))
 }
@@ -657,7 +761,7 @@ async fn revert(State(a):State<App>,headers:HeaderMap,Path((id,task_id)):Path<(S
 struct HistoryQuery { task_id:Option<String>, before:Option<i64> }
 #[utoipa::path(get,path="/api/projects/{project}/history",params(("project"=String,Path),("task_id"=Option<String>,Query),("before"=Option<i64>,Query)),security(("session"=[])),responses((status=200,body=[History])))]
 async fn history(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Query(q):Query<HistoryQuery>)->Result<Json<Vec<History>>>{
-    let s=session(&a,&headers,false).await?;load(&a,&id,&s.user,false).await?;
+    let s=session(&a,&headers,false).await?;require(&s.user,"tasks.read")?;load(&a,&id,&s.user,false).await?;
     let mut query="SELECT data FROM events WHERE project_id=? AND sequence<?".to_string();let mut values=vec![id.into(),q.before.unwrap_or(i64::MAX).into()];
     if let Some(task)=q.task_id{query.push_str(" AND task_id=?");values.push(task.into());}query.push_str(" ORDER BY sequence DESC LIMIT 100");
     let records=a.db.query_all(stmt(&a.db,&query,values)).await?.iter().map(|r|Ok(serde_json::from_str(&col(r,"data")?)?)).collect::<Result<Vec<History>>>()?;Ok(Json(records))
@@ -675,9 +779,9 @@ async fn apply_markdown(a:&App,user:&User,mut p:Loaded,body:Import,new_project:b
     if !body.dry_run && body.expected_sequence!=Some(p.version){return Err(conflict());}
     let users=all_users(&a).await?;
     let existing=p.state.tasks.iter().map(|t|(t.reference.clone(),t.clone())).collect::<HashMap<_,_>>();
-    let mut parsed=markdown::parse(&body.markdown,&existing).map_err(bad)?;
+    let mut parsed=markdown::parse_with_settings(&body.markdown,&existing,&read_settings(a).await?).map_err(bad)?;
     let (name,preamble)=project_metadata(&parsed.preamble,&p.name);validate_project_name(&name)?;parsed.preamble=preamble;
-    if name!=p.name{if user.role!="admin"{return Err(forbidden());}if project_named(a,&name).await?.is_some_and(|id|id!=p.id){return Err(bad("A project with this title already exists. Load its document to merge changes."));}}
+    if name!=p.name{require(user,"projects.update")?;if project_named(a,&name).await?.is_some_and(|id|id!=p.id){return Err(bad("A project with this title already exists. Load its document to merge changes."));}}
     let mut unknown=vec![];
     for t in &mut parsed.tasks{for owner in &mut t.owners {if let Some(u)=owner_by_name(owner,&users)?{*owner=u.id.clone();}else{unknown.push(owner.clone());}}}
     let included=parsed.tasks.iter().map(|t|t.id.clone()).collect::<HashSet<_>>();
@@ -686,45 +790,51 @@ async fn apply_markdown(a:&App,user:&User,mut p:Loaded,body:Import,new_project:b
     if body.dry_run{
         let mut candidate=p.state.clone();
         for task in &parsed.tasks{if let Some(old)=candidate.tasks.iter_mut().find(|t|t.id==task.id){*old=task.clone();}else{candidate.tasks.push(task.clone());}}
-        for task in &candidate.tasks{validate(task,&candidate.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&candidate)?;validate_transition(&a,task,&candidate,p.state.tasks.iter().find(|old|old.id==task.id))?;}
+        for task in &candidate.tasks{validate(task,&candidate.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&candidate)?;validate_transition(&a,task,&candidate,p.state.tasks.iter().find(|old|old.id==task.id)).await?;}
         return Ok(Json(preview));
     }
     if !unknown.is_empty(){return Err(bad(format!("Assign unknown owners before importing: {}",unknown.join(", "))));}
-    let before=p.state.tasks.clone();let previous_metadata=json!({"name":p.name,"preamble":p.state.preamble});
+    let before=p.state.tasks.clone();let previous_metadata=json!({"name":p.name,"preamble":p.state.preamble,"sprints":p.state.sprints});
     let mut changes=vec![];
     for mut task in parsed.tasks {
-        let old=p.state.tasks.iter().find(|t|t.id==task.id).cloned();task.version=old.as_ref().map(|t|t.version).unwrap_or(0)+1;task.updated_at=stamp();
+        task.next_week=false;
+        let old=p.state.tasks.iter().find(|t|t.id==task.id).cloned();
+        if old.as_ref().is_some_and(|old|differences(&serde_json::to_value(old).unwrap(),&serde_json::to_value(&task).unwrap()).is_empty()){continue;}
+        task.version=old.as_ref().map(|t|t.version).unwrap_or(0)+1;task.updated_at=stamp();
         let b=serde_json::to_value(&old)?;let after=serde_json::to_value(&task)?;
         changes.push((task.id.clone(),b.clone(),after.clone(),differences(&b,&after)));
         if let Some(t)=p.state.tasks.iter_mut().find(|t|t.id==task.id){*t=task;}else{p.state.tasks.push(task);}
     }
     if body.mode=="replace" {for task in &mut p.state.tasks{if !included.contains(&task.id)&&!task.archived{let b=serde_json::to_value(&*task)?;task.archived=true;task.version+=1;task.updated_at=stamp();changes.push((task.id.clone(),b,serde_json::to_value(&*task)?,vec!["archived".into()]));}}}
-    for task in &p.state.tasks{validate(task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&p.state)?;validate_transition(&a,task,&p.state,before.iter().find(|old|old.id==task.id))?;}
+    for task in &p.state.tasks{validate(task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&p.state)?;validate_transition(&a,task,&p.state,before.iter().find(|old|old.id==task.id)).await?;}
     p.name=name;p.state.preamble=parsed.preamble;
     let metadata=json!({"name":p.name,"preamble":p.state.preamble});
-    if previous_metadata!=metadata{let fields=differences(&previous_metadata,&metadata);changes.push((String::new(),previous_metadata,metadata,fields));}
-    let events=changes.into_iter().enumerate().map(|(index,(task_id,b,after,fields))|History{id:random(),project_id:p.id.clone(),sequence:p.version+index as i64+1,task_id,actor:user.clone(),at:stamp(),action:"task_imported".into(),fields,before:b,after,imported_by:None,source_revision_id:None}).collect::<Vec<_>>();
+    if differences(&previous_metadata,&metadata).len()>0{let fields=differences(&previous_metadata,&metadata);changes.push((String::new(),previous_metadata.clone(),metadata,fields));}
+    let summary=import_changes(user,&before,&p.state.tasks)?;
+    let mut events=changes.into_iter().enumerate().map(|(index,(task_id,b,after,fields))|History{id:random(),project_id:p.id.clone(),sequence:p.version+index as i64+1,task_id,actor:user.person(),at:stamp(),action:"task_imported".into(),fields,before:b,after,imported_by:None,source_revision_id:None}).collect::<Vec<_>>();
+    events.push(import_revision(&p,user,summary,previous_metadata,"markdown",events.len()));
     save_import(a,&p,user,&events,new_project).await?;
     Ok(Json(json!({"imported":included.len(),"previous":before.len()})))
 }
 #[utoipa::path(get,path="/api/projects/{project}/sprints",params(("project"=String,Path)),security(("session"=[])),responses((status=200,body=[Sprint])))]
 async fn sprints(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Vec<Sprint>>>{
-    let s=session(&a,&headers,false).await?;Ok(Json(load(&a,&id,&s.user,false).await?.state.sprints))
+    let s=session(&a,&headers,false).await?;require(&s.user,"tasks.read")?;Ok(Json(load(&a,&id,&s.user,false).await?.state.sprints))
 }
 #[derive(Deserialize,ToSchema)]
 struct SaveSprint { sprint:Sprint, expected_sequence:i64 }
 fn validate_sprint(s:&Sprint)->Result<()> {
     if uuid::Uuid::parse_str(&s.id).is_err(){return Err(bad("The internal sprint ID must be a UUID."));}
-    let start=chrono::NaiveDate::parse_from_str(&s.start_date,"%Y-%m-%d").map_err(|_|bad("Choose a valid sprint start date."))?;
-    let end=chrono::NaiveDate::parse_from_str(&s.end_date,"%Y-%m-%d").map_err(|_|bad("Choose a valid sprint end date."))?;
+    let start=calendar::date(&s.start_date,"-").ok_or_else(||bad("Choose a valid sprint start date."))?;
+    let end=calendar::date(&s.end_date,"-").ok_or_else(||bad("Choose a valid sprint end date."))?;
     if s.title.trim().is_empty()||end<start||!["planned","active","closed"].contains(&s.status.as_str()){return Err(bad("A sprint needs a title, an end on or after its start and a supported status."));}Ok(())
 }
 #[utoipa::path(post,path="/api/projects/{project}/sprints",params(("project"=String,Path)),request_body=SaveSprint,security(("session"=[])),responses((status=200,body=Sprint),(status=409,description="Concurrent project change")))]
 async fn save_sprint(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Json(body):Json<SaveSprint>)->Result<Json<Sprint>>{
-    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,true).await?;
+    let s=session(&a,&headers,true).await?;let mut p=load(&a,&id,&s.user,false).await?;
     if p.version!=body.expected_sequence{return Err(conflict());}
     let mut sprint=body.sprint;if sprint.id.is_empty(){sprint.id=uuid::Uuid::new_v4().to_string();}validate_sprint(&sprint)?;
     let before=p.state.sprints.iter().find(|v|v.id==sprint.id).cloned();
+    require(&s.user,if before.is_some(){"tasks.update"}else{"tasks.create"})?;
     if sprint.status=="active"&&p.state.sprints.iter().any(|v|v.id!=sprint.id&&v.status=="active"){return Err(bad("Close the current active sprint before starting another."));}
     if let Some(old)=p.state.sprints.iter_mut().find(|v|v.id==sprint.id){*old=sprint.clone();}else{p.state.sprints.push(sprint.clone());}
     let b=serde_json::to_value(before)?;let after=serde_json::to_value(&sprint)?;
@@ -743,8 +853,8 @@ async fn apply_json(a:&App,user:&User,mut p:Loaded,body:JsonImport,new_project:b
     if !["merge","replace"].contains(&body.mode.as_str()){return Err(bad("Choose merge or replace."));}
     let mut imported:ProjectState=serde_json::from_value(body.document["state"].clone()).map_err(|_|bad("The JSON task data is invalid."))?;
     let (name,preamble)=project_metadata(&imported.preamble,body.document["name"].as_str().unwrap_or(&p.name));validate_project_name(&name)?;imported.preamble=preamble;
-    if name!=p.name{if user.role!="admin"{return Err(forbidden());}if project_named(a,&name).await?.is_some_and(|id|id!=p.id){return Err(bad("A project with this title already exists. Load its document to merge changes."));}}
-    let previous_metadata=json!({"name":p.name,"preamble":p.state.preamble});
+    if name!=p.name{require(user,"projects.update")?;if project_named(a,&name).await?.is_some_and(|id|id!=p.id){return Err(bad("A project with this title already exists. Load its document to merge changes."));}}
+    let previous_metadata=json!({"name":p.name,"preamble":p.state.preamble,"sprints":p.state.sprints});
     let old_history:Vec<History>=serde_json::from_value(body.document["history"].clone()).map_err(|_|bad("The JSON history is invalid."))?;
     let users=all_users(&a).await?;
     let unknown=imported.tasks.iter().flat_map(|t|t.owners.iter()).filter(|id|!users.iter().any(|u|&u.id==*id)).cloned().collect::<HashSet<_>>();
@@ -755,36 +865,39 @@ async fn apply_json(a:&App,user:&User,mut p:Loaded,body:JsonImport,new_project:b
     let sprint_ids=imported.sprints.iter().map(|s|&s.id).collect::<HashSet<_>>();
     if sprint_ids.len()!=imported.sprints.len(){return Err(bad("The JSON export contains duplicate sprint IDs."));}
     for event in &old_history{
-        if chrono::DateTime::parse_from_rfc3339(&event.at).is_err(){return Err(bad("An imported revision has an invalid timestamp."));}
+        if !calendar::rfc3339(&event.at){return Err(bad("An imported revision has an invalid timestamp."));}
         if !event.task_id.is_empty(){for value in [&event.before,&event.after]{if !value.is_null(){let snapshot:Task=serde_json::from_value(value.clone()).map_err(|_|bad("An imported revision contains an invalid task snapshot."))?;if snapshot.id!=event.task_id{return Err(bad("An imported revision refers to a different task."));}}}}
     }
     let before=p.state.tasks.clone();
     for mut task in imported.tasks {
+        task.next_week=false;normalise_due(&mut task)?;
+        if p.state.tasks.iter().find(|old|old.id==task.id).is_some_and(|old|differences(&serde_json::to_value(old).unwrap(),&serde_json::to_value(&task).unwrap()).is_empty()){continue;}
         task.version=p.state.tasks.iter().find(|t|t.id==task.id).map(|t|t.version+1).unwrap_or(1);task.updated_at=stamp();
         if let Some(old)=p.state.tasks.iter_mut().find(|t|t.id==task.id){*old=task;}else{p.state.tasks.push(task);}
     }
-    if body.mode=="replace" {for task in &mut p.state.tasks{if !ids.contains(&task.id){task.archived=true;task.version+=1;task.updated_at=stamp();}}}
+    if body.mode=="replace" {for task in &mut p.state.tasks{if !ids.contains(&task.id)&&!task.archived{task.archived=true;task.version+=1;task.updated_at=stamp();}}}
     for sprint in imported.sprints{validate_sprint(&sprint)?;if let Some(old)=p.state.sprints.iter_mut().find(|v|v.id==sprint.id){*old=sprint;}else{p.state.sprints.push(sprint);}}
     p.name=name;p.state.preamble=imported.preamble;
     if p.state.sprints.iter().filter(|s|s.status=="active").count()>1{return Err(bad("Close the current active sprint before importing another active sprint."));}
-    for task in &p.state.tasks{validate(task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&p.state)?;validate_transition(&a,task,&p.state,before.iter().find(|old|old.id==task.id))?;}
+    for task in &p.state.tasks{validate(task,&p.state.tasks,a.config.max_tree_depth)?;validate_planning(&a,task,&p.state)?;validate_transition(&a,task,&p.state,before.iter().find(|old|old.id==task.id)).await?;}
     if body.dry_run{return Ok(Json(preview));}
     if body.expected_sequence!=Some(p.version){return Err(conflict());}
     if !unknown.is_empty(){return Err(bad("Some imported owners have not signed in to this installation."));}
+    let summary=import_changes(user,&before,&p.state.tasks)?;
     let existing=a.db.query_all(stmt(&a.db,"SELECT data FROM events WHERE project_id=?",vec![p.id.clone().into()])).await?;
     let mut seen=existing.iter().filter_map(|r|col(r,"data").ok()).filter_map(|text|serde_json::from_str::<History>(&text).ok()).flat_map(|e|[Some(e.id),e.source_revision_id]).flatten().collect::<HashSet<_>>();
     let mut events=vec![];
     for mut e in old_history{
         let source=e.source_revision_id.clone().unwrap_or_else(||e.id.clone());
         if (!e.task_id.is_empty()&&!ids.contains(&e.task_id))||seen.contains(&e.id)||!seen.insert(source.clone()){continue;}
-        e.source_revision_id=Some(source);e.id=random();e.project_id=p.id.clone();e.sequence=p.version+events.len() as i64+1;e.imported_by=Some(user.clone());e.action=format!("history_imported:{}",e.action);events.push(e);
+        e.source_revision_id=Some(source);e.id=random();e.project_id=p.id.clone();e.sequence=p.version+events.len() as i64+1;e.imported_by=Some(user.person());e.action=format!("history_imported:{}",e.action);events.push(e);
     }
     for task in &p.state.tasks{
         let b=serde_json::to_value(before.iter().find(|t|t.id==task.id))?;let after=serde_json::to_value(task)?;
-        events.push(History{id:random(),project_id:p.id.clone(),sequence:p.version+events.len() as i64+1,task_id:task.id.clone(),actor:user.clone(),at:stamp(),action:"task_json_imported".into(),fields:differences(&b,&after),before:b,after,imported_by:None,source_revision_id:None});
+        if differences(&b,&after).is_empty(){continue;}
+        events.push(History{id:random(),project_id:p.id.clone(),sequence:p.version+events.len() as i64+1,task_id:task.id.clone(),actor:user.person(),at:stamp(),action:"task_json_imported".into(),fields:differences(&b,&after),before:b,after,imported_by:None,source_revision_id:None});
     }
-    let metadata=json!({"name":p.name,"preamble":p.state.preamble});let mut fields=vec!["tasks".into(),"sprints".into()];fields.extend(differences(&previous_metadata,&metadata));
-    events.push(History{id:random(),project_id:p.id.clone(),sequence:p.version+events.len() as i64+1,task_id:String::new(),actor:user.clone(),at:stamp(),action:"project_json_imported".into(),fields,before:json!({"tasks":before.len(),"name":previous_metadata["name"],"preamble":previous_metadata["preamble"]}),after:json!({"tasks":p.state.tasks.len(),"sprints":p.state.sprints.len(),"name":p.name,"preamble":p.state.preamble}),imported_by:None,source_revision_id:None});
+    events.push(import_revision(&p,user,summary,previous_metadata,"json",events.len()));
     save_import(a,&p,user,&events,new_project).await?;
     Ok(Json(json!({"imported":ids.len(),"history_count":events.len()})))
 }
@@ -793,15 +906,15 @@ async fn apply_json(a:&App,user:&User,mut p:Loaded,body:JsonImport,new_project:b
 struct ExportQuery { format:Option<String> }
 #[utoipa::path(get,path="/api/projects/{project}/export",params(("project"=String,Path),("format"=Option<String>,Query)),security(("session"=[])),responses((status=200,description="Markdown or complete project JSON export")))]
 async fn export(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Query(q):Query<ExportQuery>)->Result<Response>{
-    let s=session(&a,&headers,false).await?;let p=load(&a,&id,&s.user,false).await?;
+    let s=session(&a,&headers,false).await?;require(&s.user,"tasks.read")?;let p=load(&a,&id,&s.user,false).await?;
     if q.format.as_deref()==Some("json"){
         let rows=a.db.query_all(stmt(&a.db,"SELECT data FROM events WHERE project_id=? AND sequence<=? ORDER BY sequence",vec![id.into(),p.version.into()])).await?;
-        let events=rows.iter().map(|r|Ok(serde_json::from_str::<JsonValue>(&col(r,"data")?)?)).collect::<Result<Vec<_>>>()?;
+        let events=rows.iter().map(|r|Ok(serde_json::from_str::<History>(&col(r,"data")?)?)).collect::<Result<Vec<_>>>()?;
         return Ok(Json(json!({"format":"todo-project","schema_version":1,"sequence":p.version,"name":p.name,"state":p.state,"users":all_users(&a).await?,"history":events})).into_response());
     }
     let users=all_users(&a).await?;let mut tasks=p.state.tasks;
     for task in &mut tasks{for owner in &mut task.owners{if let Some(u)=users.iter().find(|u|u.id==*owner){owner_by_name(&u.username,&users)?;*owner=u.username.clone();}}}
-    Ok(([(header::CONTENT_TYPE,"text/markdown; charset=utf-8"),(header::CONTENT_DISPOSITION,"attachment; filename=TODO.md")],markdown::render(&tasks,&p.state.preamble).map_err(bad)?).into_response())
+    Ok(([(header::CONTENT_TYPE,"text/markdown; charset=utf-8"),(header::CONTENT_DISPOSITION,"attachment; filename=TODO.md")],markdown::render_with_settings(&tasks,&p.state.preamble,&read_settings(&a).await?).map_err(bad)?).into_response())
 }
 #[utoipa::path(get,path="/api/session/events",security(("session"=[])),responses((status=101,description="Session validity; close code 4001 requires immediate removal of local project data")))]
 async fn session_events(State(a):State<App>,headers:HeaderMap,upgrade:WebSocketUpgrade)->Result<Response>{
@@ -814,7 +927,7 @@ async fn session_events(State(a):State<App>,headers:HeaderMap,upgrade:WebSocketU
             if session(&a,&headers,false).await.is_err(){let _=socket.send(Message::Close(Some(axum::extract::ws::CloseFrame{code:4001,reason:"Sign in to continue.".into()}))).await;break;}
             tokio::select!{
                 _=timer.tick()=>{if socket.send(Message::Ping(vec![].into())).await.is_err(){break;}},
-                _=signal.recv()=>{},
+                notice=signal.recv()=>{if notice.ok().as_deref()==Some("configuration") && socket.send(Message::Text("{\"configuration\":true}".into())).await.is_err(){break;}},
                 received=socket.recv()=>{match received{Some(Ok(Message::Pong(_)))=>{},Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,_=>break}}
             }
         }
@@ -827,17 +940,18 @@ struct EventQuery { after:Option<i64> }
 async fn events(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Query(q):Query<EventQuery>,upgrade:WebSocketUpgrade)->Result<Response>{
     check_origin(&a,&headers)?;let s=session(&a,&headers,false).await?;load(&a,&id,&s.user,false).await?;
     if a.signal.receiver_count()>=a.config.ws_limit{return Err(ApiError(StatusCode::TOO_MANY_REQUESTS,"The live connection limit was reached. Try again.".into()));}
-    let token=cookie(&headers,"todo_session").unwrap();let mut signal=a.signal.subscribe();
+    require(&s.user,"tasks.read")?;let mut signal=a.signal.subscribe();
     Ok(upgrade.max_message_size(4096).on_upgrade(move|mut socket|async move{
         let mut after=q.after.unwrap_or(0);let mut timer=tokio::time::interval(Duration::from_millis(500));
         loop{
-            if read_session(&a,&token).await.is_err() || load(&a,&id,&s.user,false).await.is_err(){let _=socket.send(Message::Close(None)).await;break;}
+            let current=match session(&a,&headers,false).await{Ok(current)=>current,Err(_)=>{let _=socket.send(Message::Close(Some(axum::extract::ws::CloseFrame{code:4001,reason:"Sign in to continue.".into()}))).await;break;}};
+            if !current.user.allows("tasks.read") || load(&a,&id,&current.user,false).await.is_err(){let _=socket.send(Message::Close(Some(axum::extract::ws::CloseFrame{code:4003,reason:"Project access changed.".into()}))).await;break;}
             let query=stmt(&a.db,"SELECT data FROM events WHERE project_id=? AND sequence>? ORDER BY sequence LIMIT 100",vec![id.clone().into(),after.into()]);
             let Ok(rows)=a.db.query_all(query).await else{break;};
             let mut failed=false;
             for row in rows{let Ok(data)=col(&row,"data")else{failed=true;break;};let Ok(e)=serde_json::from_str::<History>(&data)else{failed=true;break;};
                 after=e.sequence;let notice=json!({"sequence":e.sequence,"task_id":e.task_id,"action":e.action}).to_string();
-                if tokio::time::timeout(Duration::from_secs(5),socket.send(Message::Text(notice.into()))).await.is_err(){failed=true;break;}
+                if !matches!(tokio::time::timeout(Duration::from_secs(5),socket.send(Message::Text(notice.into()))).await,Ok(Ok(()))){failed=true;break;}
             }
             if failed{break;}
             tokio::select!{
@@ -849,35 +963,25 @@ async fn events(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Quer
     }).into_response())
 }
 
+fn drawing_error(failure:crate::renderer::Failure)->ApiError{
+    match failure{
+        crate::renderer::Failure::TimeLimit(seconds)=>ApiError(StatusCode::SERVICE_UNAVAILABLE,format!("Drawing this task tree took longer than {seconds} seconds. Draw a smaller part of the tree, or ask the operator to raise RENDER_SECONDS.")),
+        crate::renderer::Failure::Invalid(message)=>ApiError(StatusCode::UNPROCESSABLE_ENTITY,format!("The task tree could not be drawn: {message}")),
+        crate::renderer::Failure::Internal(message)=>{tracing::error!(error=%message,"Task-tree rendering failed");ApiError(StatusCode::INTERNAL_SERVER_ERROR,format!("The renderer failed on this task tree: {message} Report this to the operator."))}
+    }
+}
 #[derive(Deserialize)]
-struct DiagramQuery { format:Option<String>, tasks:Option<String>, today:Option<chrono::NaiveDate>, week_start:Option<chrono::DateTime<Utc>>, week_end:Option<chrono::DateTime<Utc>> }
-#[utoipa::path(get,path="/api/projects/{project}/diagram",params(("project"=String,Path),("format"=Option<String>,Query),("tasks"=Option<String>,Query),("today"=Option<String>,Query),("week_start"=Option<String>,Query),("week_end"=Option<String>,Query)),security(("session"=[])),responses((status=200,description="Original task-tree SVG or interactive HTML")))]
+struct DiagramQuery { format:Option<String>, tasks:Option<String>, today:Option<String> }
+#[utoipa::path(get,path="/api/projects/{project}/diagram",params(("project"=String,Path),("format"=Option<String>,Query),("tasks"=Option<String>,Query),("today"=Option<String>,Query)),security(("session"=[])),responses((status=200,description="Original task-tree SVG or interactive HTML"),(status=422,description="The selected tasks cannot be drawn"),(status=500,description="The renderer failed"),(status=503,description="The drawing exceeded RENDER_SECONDS")))]
 async fn diagram(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Query(q):Query<DiagramQuery>)->Result<Response>{
-    use chrono::Datelike;
     let s=session(&a,&headers,false).await?;let p=load(&a,&id,&s.user,false).await?;
+    require(&s.user,"tasks.read")?;
     let selected=q.tasks.map(|value|value.split(',').map(String::from).collect::<HashSet<_>>());
     if selected.as_ref().is_some_and(|ids|ids.iter().any(|id|!p.state.tasks.iter().any(|task|&task.id==id))){return Err(bad("The diagram contains a task outside the selected project."));}
     let tasks=p.state.tasks.iter().filter(|task|selected.as_ref().is_none_or(|ids|ids.contains(&task.id))).cloned().collect::<Vec<_>>();
     if tasks.is_empty(){return Err(bad("Select at least one task to draw the tree."));}
-    let today=q.today.unwrap_or_else(||Utc::now().date_naive());
-    let monday=today-chrono::Duration::days(today.weekday().num_days_from_monday().into());
-    let default_start=monday.and_hms_opt(0,0,0).unwrap().and_utc();
-    let (week_start,week_end)=match(q.week_start,q.week_end){
-        (Some(start),Some(end))=>(start,end),
-        (None,None)=>(default_start,default_start+chrono::Duration::days(7)),
-        _=>return Err(bad("Provide both calendar-week boundaries or leave both unset.")),
-    };
-    if week_end-week_start<chrono::Duration::days(6)||week_end-week_start>chrono::Duration::days(8)||(week_start.date_naive()-monday).num_days().abs()>1{return Err(bad("Choose calendar-week boundaries around the selected local Monday."));}
-    let rows=a.db.query_all(stmt(&a.db,"SELECT data FROM events WHERE project_id=? ORDER BY sequence",vec![id.into()])).await?;
-    let mut worked=HashSet::new();
-    for row in rows{
-        let event:History=serde_json::from_str(&col(&row,"data")?)?;
-        if ["task_created","task_saved","task_restored","task_moved"].contains(&event.action.as_str()) && chrono::DateTime::parse_from_rfc3339(&event.at).ok().is_some_and(|at|at>=week_start&&at<week_end) {
-            if let Some(task)=tasks.iter().find(|task|task.id==event.task_id){worked.insert(task.title.to_lowercase().chars().map(|c|if c.is_ascii_alphanumeric(){c}else{' '}).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "));}
-        }
-    }
-    let mut worked=worked.into_iter().collect::<Vec<_>>();worked.sort();
-    let drawing=a.renderer.draw(&json!({"tasks":tasks,"today":today,"worked":worked})).await.map_err(|message|{tracing::error!(error=%message,"Task-tree rendering failed");ApiError(StatusCode::SERVICE_UNAVAILABLE,"The task tree could not be drawn. Try again shortly.".into())})?;
+    let today=match q.today{Some(day)=>calendar::iso(calendar::date(&day,"-").ok_or_else(||bad("Choose a valid date for today."))?),None=>calendar::today()};
+    let drawing=a.renderer.draw(&json!({"tasks":tasks,"name":p.name,"today":today,"settings":read_settings(&a).await?.workflow()})).await.map_err(drawing_error)?;
     if q.format.as_deref()==Some("svg"){return Ok(([(header::CONTENT_TYPE,"image/svg+xml; charset=utf-8")],drawing.svg.clone()).into_response());}
     if q.format.as_deref().is_some_and(|format|!["html","interactive"].contains(&format)){return Err(bad("Choose SVG or HTML for the diagram."));}
     let html=drawing.html.clone();
@@ -904,7 +1008,7 @@ async fn assets(State(a):State<App>,uri:axum::http::Uri)->Response{
     StatusCode::NOT_FOUND.into_response()
 }
 #[derive(OpenApi)]
-#[openapi(paths(health,login,callback,logout,provider_logout,me,session_events,users,projects,create_project,project_info,rename_project,delete_project,load_project,members,set_member,tasks,create_task,save_task,move_task,revert,history,import,import_json,sprints,save_sprint,export,events,diagram),components(schemas(Task,User,History,Project,Snapshot,Sprint,NewProject,RenameProject,DeleteProject,LoadProject,MemberChange,SaveTask,MoveTask,Revert,Import,JsonImport,SaveSprint)))]
+#[openapi(paths(health,login,callback,logout,provider_logout,me,get_settings,save_settings,session_events,users,projects,create_project,project_info,rename_project,delete_project,load_project,members,set_member,tasks,create_task,save_task,move_task,revert,history,import,import_json,sprints,save_sprint,export,events,diagram),components(schemas(SettingsResponse,Settings,crate::settings::Workflow,crate::settings::Status,crate::settings::Priority,crate::settings::Role,Task,User,Person,History,Project,Snapshot,Sprint,NewProject,RenameProject,DeleteProject,LoadProject,MemberChange,SaveTask,MoveTask,Revert,Import,JsonImport,SaveSprint)))]
 struct ApiDoc;
 pub fn openapi()->String{
     let mut spec=ApiDoc::openapi();
@@ -925,6 +1029,7 @@ mod tests {
         let db=Database::connect(options).await.unwrap();
         for query in [
             "CREATE TABLE people (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL)",
+            "CREATE TABLE configuration (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL, version BIGINT NOT NULL)",
             "CREATE TABLE sessions (id VARCHAR(64) PRIMARY KEY, data TEXT NOT NULL, expires BIGINT NOT NULL)",
             "CREATE TABLE projects (id VARCHAR(64) PRIMARY KEY, name VARCHAR(255) NOT NULL, state TEXT NOT NULL, version BIGINT NOT NULL)",
             "CREATE TABLE events (id VARCHAR(64) PRIMARY KEY, project_id VARCHAR(64) NOT NULL, sequence BIGINT NOT NULL, task_id VARCHAR(64) NOT NULL, data TEXT NOT NULL, UNIQUE(project_id, sequence))",
@@ -932,7 +1037,8 @@ mod tests {
         let (signal,_)=broadcast::channel(8);
         let config=Config{origin:"http://unit.invalid".into(),base_path:String::new(),issuer:"https://identity.invalid/".into(),identity_issuer:"https://identity.invalid/".into(),internal_oidc:String::new(),client_id:"test-client".into(),client_secret:"test-only".into(),insecure:true,ttl:600,max_bytes:1048576,ws_limit:10,role_claim:"groups".into(),role_map:HashMap::from([("test-editor".into(),"editor".into()),("test-admin".into(),"admin".into())]),subject_roles:HashMap::new(),sprint_days:14,enforce_dependencies:true,requests_per_minute:6000,max_tree_depth:64};
         let app=App{db,config:Arc::new(config),client:reqwest::Client::new(),signal,rates:Arc::new(tokio::sync::Mutex::new(HashMap::new())),renderer:Arc::new(crate::renderer::Renderer::default()),project_lock:Arc::new(tokio::sync::Mutex::new(()))};
-        let user=User{id:"actor".into(),username:"editor".into(),role:"editor".into()};
+        let developer=crate::settings::Settings::default().roles.into_iter().find(|role|role.id=="editor").unwrap();
+        let user=User{id:"actor".into(),username:"editor".into(),role:"editor".into(),roles:vec![developer.id],permissions:developer.permissions,authentik_admin:false};
         app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec![user.id.clone().into(),serde_json::to_string(&user).unwrap().into()])).await.unwrap();
         let token=random();let csrf=random();put_session(&app,&token,serde_json::to_value(Session{user:user.clone(),csrf:csrf.clone(),subject:"test-subject".into(),groups:vec!["test-editor".into()]}).unwrap(),600).await.unwrap();
         let mut headers=HeaderMap::new();headers.insert(header::COOKIE,format!("todo_session={token}").parse().unwrap());headers.insert(header::ORIGIN,"http://unit.invalid".parse().unwrap());headers.insert("x-csrf-token",csrf.parse().unwrap());
@@ -940,21 +1046,118 @@ mod tests {
         let mut past=task.clone();past.title="Earlier title".into();past.version=1;past.owners=vec!["unregistered-source-owner".into()];
         let state=ProjectState{tasks:vec![task.clone()],members:BTreeMap::from([(user.id.clone(),"member".into())]),..Default::default()};
         app.db.execute(stmt(&app.db,"INSERT INTO projects (id,name,state,version) VALUES (?,?,?,?)",vec![project.clone().into(),"Project".into(),serde_json::to_string(&state).unwrap().into(),2i64.into()])).await.unwrap();
-        let revision=History{id:random(),project_id:project.clone(),sequence:1,task_id:task.id.clone(),actor:user.clone(),at:stamp(),action:"history_imported:task_saved".into(),fields:vec!["title".into(),"owners".into()],before:JsonValue::Null,after:json!(past),imported_by:Some(user.clone()),source_revision_id:Some("source-revision".into())};
+        let revision=History{id:random(),project_id:project.clone(),sequence:1,task_id:task.id.clone(),actor:user.person(),at:stamp(),action:"history_imported:task_saved".into(),fields:vec!["title".into(),"owners".into()],before:JsonValue::Null,after:json!(past),imported_by:Some(user.person()),source_revision_id:Some("source-revision".into())};
         insert_event(&app.db,&revision).await.unwrap();
-        insert_event(&app.db,&History{id:random(),project_id:project.clone(),sequence:2,task_id:task.id.clone(),actor:user.clone(),at:stamp(),action:"task_saved".into(),fields:vec!["title".into(),"owners".into()],before:json!(past),after:json!(task),imported_by:None,source_revision_id:None}).await.unwrap();
+        insert_event(&app.db,&History{id:random(),project_id:project.clone(),sequence:2,task_id:task.id.clone(),actor:user.person(),at:stamp(),action:"task_saved".into(),fields:vec!["title".into(),"owners".into()],before:json!(past),after:json!(task),imported_by:None,source_revision_id:None}).await.unwrap();
         (app,headers,user,project,task,revision)
     }
     async fn admin_session(app:&App,user:&User)->(HeaderMap,User){
-        let mut admin=user.clone();admin.role="admin".into();let token=random();let csrf=random();
+        let administrator=crate::settings::Settings::default().roles.into_iter().find(|role|role.id=="admin").unwrap();
+        let mut admin=user.clone();admin.role="admin".into();admin.roles=vec![administrator.id];admin.permissions=administrator.permissions;let token=random();let csrf=random();
         put_session(app,&token,serde_json::to_value(Session{user:admin.clone(),csrf:csrf.clone(),subject:"test-admin-subject".into(),groups:vec!["test-admin".into()]}).unwrap(),600).await.unwrap();
         let mut headers=HeaderMap::new();headers.insert(header::COOKIE,format!("todo_session={token}").parse().unwrap());headers.insert(header::ORIGIN,"http://unit.invalid".parse().unwrap());headers.insert("x-csrf-token",csrf.parse().unwrap());(headers,admin)
+    }
+    /// A signed-in member of the stored project whose identity provider sends `group`.
+    async fn group_session(app:&App,id:&str,group:&str)->HeaderMap{
+        let user=User{id:id.into(),username:id.into(),..Default::default()};
+        app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec![user.id.clone().into(),serde_json::to_string(&user).unwrap().into()])).await.unwrap();
+        for row in app.db.query_all(stmt(&app.db,"SELECT id,state FROM projects",vec![])).await.unwrap(){
+            let mut state:ProjectState=serde_json::from_str(&col(&row,"state").unwrap()).unwrap();state.members.insert(user.id.clone(),"member".into());
+            app.db.execute(stmt(&app.db,"UPDATE projects SET state=? WHERE id=?",vec![serde_json::to_string(&state).unwrap().into(),col(&row,"id").unwrap().into()])).await.unwrap();
+        }
+        let token=random();let csrf=random();
+        put_session(app,&token,serde_json::to_value(Session{user,csrf:csrf.clone(),subject:format!("{id}-subject"),groups:vec![group.into()]}).unwrap(),600).await.unwrap();
+        let mut headers=HeaderMap::new();headers.insert(header::COOKIE,format!("todo_session={token}").parse().unwrap());headers.insert(header::ORIGIN,"http://unit.invalid".parse().unwrap());headers.insert("x-csrf-token",csrf.parse().unwrap());headers
+    }
+    fn granted(role:&str)->Vec<String>{let mut grants=crate::settings::Settings::default().roles.into_iter().find(|item|item.id==role).unwrap().permissions;grants.sort();grants}
+    #[tokio::test]
+    async fn f1_f13_the_session_shows_users_without_configuration_access_the_workflow_but_no_roles_or_grants(){
+        let (app,_,_,project,_,_)=stored_project().await;
+        let mut settings=crate::settings::Settings::default();
+        settings.roles.push(crate::settings::Role{id:"guest".into(),label:"Guest".into(),groups:vec!["test-guest".into()],permissions:vec!["tasks.read".into(),"projects.read".into()]});
+        app.db.execute(stmt(&app.db,"INSERT INTO configuration (id,data,version) VALUES (?,?,?)",vec!["application".into(),serde_json::to_string(&settings).unwrap().into(),1i64.into()])).await.unwrap();
+        let guest=group_session(&app,"guest","test-guest").await;
+        assert!(matches!(get_settings(State(app.clone()),guest.clone()).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        let session=me(State(app.clone()),guest.clone()).await.unwrap().0;
+        let shown=session["configuration"].as_object().unwrap();
+        let mut keys=shown.keys().map(String::as_str).collect::<Vec<_>>();keys.sort_unstable();
+        assert_eq!(keys,vec!["border_color","priorities","statuses","version"],"{shown:?}");
+        assert_eq!(session["configuration"]["statuses"],json!(settings.statuses));assert_eq!(session["configuration"]["priorities"],json!(settings.priorities));
+        let text=session.to_string();
+        for hidden in ["todo-admin","test-guest","administration.update","user-management.update"]{assert!(!text.contains(hidden),"/api/me reveals {hidden}");}
+        // A person and a revision stored before the person view carry the complete user.
+        let stored=json!({"id":"superuser","username":"superuser","role":"admin","roles":["admin"],"permissions":["administration.update"],"authentik_admin":true});
+        app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec!["superuser".into(),stored.to_string().into()])).await.unwrap();
+        let revision=json!({"id":"stored-revision","project_id":project,"sequence":0,"task_id":"","actor":stored,"at":stamp(),"action":"project_renamed","fields":["name"],"before":null,"after":null,"imported_by":stored});
+        app.db.execute(stmt(&app.db,"INSERT INTO events (id,project_id,sequence,task_id,data) VALUES (?,?,?,?,?)",vec!["stored-revision".into(),project.clone().into(),0i64.into(),"".into(),revision.to_string().into()])).await.unwrap();
+        let people=serde_json::to_string(&users(State(app.clone()),guest.clone()).await.unwrap().0).unwrap();
+        assert!(people.contains("\"superuser\""),"{people}");
+        let revisions=serde_json::to_string(&history(State(app.clone()),guest.clone(),Path(project.clone()),Query(HistoryQuery{task_id:None,before:None})).await.unwrap().0).unwrap();
+        assert!(revisions.contains("stored-revision"),"{revisions}");
+        let response=export(State(app),guest,Path(project),Query(ExportQuery{format:Some("json".into())})).await.unwrap();
+        let exported=String::from_utf8(axum::body::to_bytes(response.into_body(),1048576).await.unwrap().to_vec()).unwrap();
+        assert!(exported.contains("stored-revision"),"{exported}");
+        for (name,text) in [("/api/users",&people),("/history",&revisions),("the JSON export",&exported)]{
+            for hidden in ["\"roles\"","\"permissions\"","authentik_admin","administration.update","tasks.update"]{assert!(!text.contains(hidden),"{name} reveals {hidden}");}
+        }
+    }
+    #[tokio::test]
+    async fn f1_f13_the_default_viewer_reads_tasks_and_members_but_neither_settings_nor_changes(){
+        let (app,_,_,project,_,_)=stored_project().await;
+        let viewer=group_session(&app,"viewer","todo-viewer").await;
+        assert_eq!(granted("reader"),vec!["projects.read","tasks.read","user-management.read"]);
+        assert!(members(State(app.clone()),viewer.clone(),Path(project.clone())).await.unwrap().0.contains_key("viewer"));
+        assert!(project_info(State(app.clone()),viewer.clone(),Path(project.clone())).await.unwrap().0.members.contains_key("actor"));
+        assert!(matches!(get_settings(State(app.clone()),viewer.clone()).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        let mut task=Task::default();task.title="Viewer task".into();task.description="Refused".into();
+        assert!(matches!(create_task(State(app.clone()),viewer.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert!(matches!(set_member(State(app),viewer,Path(project),Json(MemberChange{user_id:"actor".into(),role:"remove".into(),expected_sequence:2})).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+    }
+    #[tokio::test]
+    async fn f1_f13_the_default_developer_changes_tasks_and_reads_members_but_manages_no_project(){
+        let (app,_,_,project,_,_)=stored_project().await;
+        let developer=group_session(&app,"developer","todo-developer").await;
+        assert_eq!(granted("editor"),vec!["projects.read","tasks.create","tasks.delete","tasks.read","tasks.update","user-management.read"]);
+        assert!(matches!(get_settings(State(app.clone()),developer.clone()).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert!(members(State(app.clone()),developer.clone(),Path(project.clone())).await.unwrap().0.contains_key("developer"));
+        let mut task=Task::default();task.title="Developer task".into();task.description="Saved".into();
+        assert!(create_task(State(app.clone()),developer.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await.is_ok());
+        assert!(matches!(create_project(State(app.clone()),developer.clone(),Json(NewProject{name:"Developer Project".into()})).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert!(matches!(set_member(State(app),developer,Path(project),Json(MemberChange{user_id:"actor".into(),role:"remove".into(),expected_sequence:3})).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+    }
+    #[tokio::test]
+    async fn f1_f13_the_default_project_manager_creates_renames_and_staffs_projects_but_deletes_none(){
+        let (app,_,_,project,_,_)=stored_project().await;
+        let manager=group_session(&app,"manager","todo-manager").await;
+        assert_eq!(granted("manager"),vec!["projects.create","projects.read","projects.update","tasks.create","tasks.delete","tasks.read","tasks.update","user-management.read","user-management.update"]);
+        let created=create_project(State(app.clone()),manager.clone(),Json(NewProject{name:"Managed Project".into()})).await.unwrap().0;
+        assert!(members(State(app.clone()),manager.clone(),Path(created.id.clone())).await.unwrap().0.contains_key("manager"));
+        let renamed=rename_project(State(app.clone()),manager.clone(),Path(project.clone()),Json(RenameProject{name:"Renamed by Manager".into(),expected_sequence:2})).await.unwrap().0;
+        let staffed=set_member(State(app.clone()),manager.clone(),Path(project.clone()),Json(MemberChange{user_id:"actor".into(),role:"remove".into(),expected_sequence:renamed.sequence})).await.unwrap().0;
+        assert_eq!(staffed.action,"members_changed");
+        assert!(matches!(delete_project(State(app.clone()),manager.clone(),Path(created.id),Json(DeleteProject{expected_sequence:1})).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert!(matches!(get_settings(State(app.clone()),manager.clone()).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+        assert!(matches!(save_settings(State(app),manager,Json(crate::settings::Settings::default())).await,Err(ApiError(StatusCode::FORBIDDEN,_))));
+    }
+    #[tokio::test]
+    async fn f1_f13_the_default_administrator_holds_every_permission_and_deletes_projects(){
+        let (app,_,_,project,_,_)=stored_project().await;
+        let administrator=group_session(&app,"administrator","todo-admin").await;
+        let mut every=crate::settings::permissions();every.sort();assert_eq!(granted("admin"),every);
+        let settings=get_settings(State(app.clone()),administrator.clone()).await.unwrap().0.configuration;
+        assert!(save_settings(State(app.clone()),administrator.clone(),Json(settings)).await.is_ok());
+        assert_eq!(delete_project(State(app),administrator,Path(project),Json(DeleteProject{expected_sequence:2})).await.unwrap().0["deleted"],true);
+    }
+    #[test]
+    fn f9_render_seconds_accepts_whole_positive_seconds_and_names_itself_otherwise(){
+        assert_eq!(render_limit("60"),Ok(60));
+        for wrong in ["0","sixty","-5","1.5","",u64::MAX.to_string().as_str()]{let error=render_limit(wrong).unwrap_err();assert!(error.starts_with("RENDER_SECONDS ")&&error.contains(&format!("{wrong:?}")),"{error}");}
     }
     #[tokio::test]
     async fn f1_f3_f8_load_and_delete_are_atomic_title_based_and_administrator_controlled(){
         let (app,editor_headers,editor,project,_,_)=stored_project().await;
         let (headers,admin)=admin_session(&app,&editor).await;
-        let source="# Loaded Project\n\n- ⬜M2 Team Success - Display Business Results #team-success\n\n# team-success Team Success\n\n## Details\n\nRetain **complete** text.\n\n- Nested content\n  - Preserved child\n";
+        let source="# Loaded Project\n\n- ⬜M2 Team Success - Display Business Results #team-success\n\n# Team Success (#team-success)\n\n## Details\n\nRetain **complete** text.\n\n- Nested content\n  - Preserved child\n";
         let loaded=load_project(State(app.clone()),headers.clone(),Json(LoadProject{source:source.into(),expected_versions:BTreeMap::new()})).await.unwrap().0;
         assert_eq!(loaded["created"],true);let id=loaded["project"]["id"].as_str().unwrap().to_owned();
         let saved=load(&app,&id,&admin,false).await.unwrap();assert_eq!(saved.name,"Loaded Project");assert_eq!(saved.state.tasks.len(),1);assert_eq!(saved.state.tasks[0].details,"## Details\n\nRetain **complete** text.\n\n- Nested content\n  - Preserved child");
@@ -1008,7 +1211,7 @@ mod tests {
         let token=cookie(&headers,"todo_session").unwrap();app.db.execute(stmt(&app.db,"UPDATE sessions SET expires=0 WHERE id=?",vec![hash(&token).into()])).await.unwrap();
         assert!(matches!(me(State(app.clone()),headers.clone()).await,Err(ApiError(StatusCode::UNAUTHORIZED,_))));
         assert!(matches!(project_info(State(app.clone()),headers.clone(),Path(project.clone())).await,Err(ApiError(StatusCode::UNAUTHORIZED,_))));
-        app.db.execute(stmt(&app.db,"UPDATE sessions SET expires=? WHERE id=?",vec![(Utc::now().timestamp()+600).into(),hash(&token).into()])).await.unwrap();
+        app.db.execute(stmt(&app.db,"UPDATE sessions SET expires=? WHERE id=?",vec![(calendar::now_seconds()+600).into(),hash(&token).into()])).await.unwrap();
         assert!(logout(State(app.clone()),headers.clone()).await.is_ok());
         assert!(matches!(project_info(State(app),headers,Path(project)).await,Err(ApiError(StatusCode::UNAUTHORIZED,_))));
     }
@@ -1086,7 +1289,7 @@ mod tests {
     #[tokio::test]
     async fn f3_ambiguous_owner_names_require_json_identity_for_import_and_export(){
         let (app,headers,user,project,task,_)=stored_project().await;
-        for id in ["first-identity","second-identity"]{let person=User{id:id.into(),username:"same-name".into(),role:"reader".into()};app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec![person.id.clone().into(),serde_json::to_string(&person).unwrap().into()])).await.unwrap();}
+        for id in ["first-identity","second-identity"]{let person=User{id:id.into(),username:"same-name".into(),role:"reader".into(),..Default::default()};app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec![person.id.clone().into(),serde_json::to_string(&person).unwrap().into()])).await.unwrap();}
         let mut loaded=load(&app,&project,&user,true).await.unwrap();let mut assigned=task.clone();assigned.owners=vec!["first-identity".into()];save(&app,&user,&mut loaded,assigned,task.version,false).await.unwrap();
         let markdown=export(State(app.clone()),headers.clone(),Path(project.clone()),Query(ExportQuery{format:Some("markdown".into())})).await;
         let preview=import(State(app.clone()),headers.clone(),Path(project.clone()),Json(Import{markdown:format!("- ⬜M1 Work - Description [same-name] #{}",task.reference),mode:"merge".into(),dry_run:true,expected_sequence:None})).await;
@@ -1109,20 +1312,94 @@ mod tests {
         assert!(configured_role("display-name",&[],&roles,&explicit).is_err());
     }
     #[tokio::test]
-    async fn f4_week_markers_follow_the_browser_calendar_across_utc_midnight(){
+    async fn f4_the_project_diagram_fills_and_borders_tasks_from_the_configured_workflow(){
         let (app,headers,_,project,_,_)=stored_project().await;
-        let row=app.db.query_one(stmt(&app.db,"SELECT data FROM events WHERE project_id=? AND sequence=2",vec![project.clone().into()])).await.unwrap().unwrap();
-        let mut event:History=serde_json::from_str(&col(&row,"data").unwrap()).unwrap();
-        for (at,blue) in [("2026-11-01T23:30:00Z",true),("2026-11-01T22:30:00Z",false)]{
-            event.at=at.into();app.db.execute(stmt(&app.db,"UPDATE events SET data=? WHERE id=?",vec![serde_json::to_string(&event).unwrap().into(),event.id.clone().into()])).await.unwrap();
-            let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02","week_start":"2026-11-01T23:00:00Z","week_end":"2026-11-08T23:00:00Z"})).unwrap();
-            let response=diagram(State(app.clone()),headers.clone(),Path(project.clone()),Query(query)).await.unwrap();
-            let bytes=axum::body::to_bytes(response.into_body(),16*1024*1024).await.unwrap();let svg=String::from_utf8(bytes.to_vec()).unwrap();
-            let circle=svg.split("<circle ").nth(1).unwrap().split("</circle>").next().unwrap();
-            assert_eq!(circle.contains("stroke=\"#2F6FD0\""),blue,"Task circle for {at}: {circle}");
+        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02"})).unwrap();
+        let response=diagram(State(app),headers,Path(project),Query(query)).await.unwrap();
+        let bytes=axum::body::to_bytes(response.into_body(),16*1024*1024).await.unwrap();let svg=String::from_utf8(bytes.to_vec()).unwrap();
+        let circle=svg.split("<circle ").nth(1).unwrap().split("</circle>").next().unwrap();
+        assert!(circle.contains("fill=\"#ffffff\""),"Open status fill: {circle}");
+        assert!(circle.contains("stroke-width=\"2.0\""),"Medium priority border: {circle}");
+    }
+    #[tokio::test]
+    async fn f4_the_workflow_diagram_is_drawn_once_for_every_date(){
+        let (app,headers,_,project,_,_)=stored_project().await;
+        for today in ["2026-11-02","2026-11-03","2026-12-24"]{
+            let query=serde_json::from_value(json!({"format":"svg","today":today})).unwrap();
+            assert!(diagram(State(app.clone()),headers.clone(),Path(project.clone()),Query(query)).await.is_ok(),"{today}");
         }
-        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02","week_start":"2026-10-01T23:00:00Z","week_end":"2026-12-08T23:00:00Z"})).unwrap();
-        assert!(matches!(diagram(State(app),headers,Path(project),Query(query)).await,Err(ApiError(StatusCode::BAD_REQUEST,_))));
+        assert_eq!(app.renderer.drawn(),1,"a changed date drew the same workflow diagram again");
+    }
+    #[tokio::test]
+    async fn f4_a_stored_status_the_workflow_lacks_is_refused_as_unprocessable_and_renderer_faults_as_server_errors(){
+        let (app,headers,user,project,_,_)=stored_project().await;
+        let mut state=load(&app,&project,&user,false).await.unwrap().state;state.tasks[0].status="legacy".into();
+        app.db.execute(stmt(&app.db,"UPDATE projects SET state=? WHERE id=?",vec![serde_json::to_string(&state).unwrap().into(),project.clone().into()])).await.unwrap();
+        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02"})).unwrap();
+        match diagram(State(app),headers,Path(project),Query(query)).await{
+            Err(ApiError(status,message))=>{assert_eq!(status,StatusCode::UNPROCESSABLE_ENTITY,"{message}");assert!(message.contains("legacy"),"{message}");}
+            Ok(response)=>panic!("the diagram drew an unknown status: {}",response.status()),
+        }
+        let ApiError(status,message)=drawing_error(crate::renderer::Failure::Internal("The task circles have no enclosing circle.".into()));
+        assert_eq!(status,StatusCode::INTERNAL_SERVER_ERROR);assert!(message.contains("enclosing circle")&&message.contains("operator"),"{message}");
+        assert_eq!(drawing_error(crate::renderer::Failure::TimeLimit(60)).0,StatusCode::SERVICE_UNAVAILABLE);
+    }
+    #[tokio::test]
+    async fn f2_f3_saved_and_stored_due_dates_survive_the_markdown_export(){
+        let (app,headers,user,project,_,_)=stored_project().await;
+        let mut task=Task::default();task.title="Saved short date".into();task.description="Due date form".into();task.due_date=Some("2026-1-5".into());
+        assert_eq!(create_task(State(app.clone()),headers.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await.unwrap().0.due_date.as_deref(),Some("2026-01-05"));
+        let mut state=load(&app,&project,&user,false).await.unwrap().state;
+        let mut stored=Task::default();stored.id="stored-short".into();stored.reference="stored-short".into();stored.title="Stored short date".into();stored.description="Due date form".into();stored.due_date=Some("2026-2-3".into());
+        state.tasks.push(stored);
+        app.db.execute(stmt(&app.db,"UPDATE projects SET state=? WHERE id=?",vec![serde_json::to_string(&state).unwrap().into(),project.clone().into()])).await.unwrap();
+        let response=export(State(app),headers,Path(project),Query(ExportQuery{format:Some("markdown".into())})).await.unwrap_or_else(|error|panic!("The export refused the due dates: {error:?}"));
+        let markdown=String::from_utf8(axum::body::to_bytes(response.into_body(),1048576).await.unwrap().to_vec()).unwrap();
+        assert!(markdown.contains("20260105 Saved short date")&&markdown.contains("20260203 Stored short date"),"{markdown}");
+    }
+    #[tokio::test]
+    async fn f2_f4_every_due_date_the_api_accepts_renders_in_the_project_diagram(){
+        let (app,headers,user,project,_,_)=stored_project().await;
+        for (index,(typed,stored)) in [("2026-1-5","2026-01-05"),("+2026-01-06","2026-01-06"),("0000-02-29","0000-02-29"),("2026-11-02","2026-11-02")].into_iter().enumerate(){
+            let mut task=Task::default();task.title=format!("Dated {index}");task.description="Due date form".into();task.due_date=Some(typed.into());
+            let created=create_task(State(app.clone()),headers.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await.unwrap_or_else(|error|panic!("{typed}: {error:?}"));
+            assert_eq!(created.0.due_date.as_deref(),Some(stored));
+            // A create request sent again in its typed form is the same create.
+            let mut again=created.0.clone();again.due_date=Some(typed.into());again.version=0;
+            let repeated=create_task(State(app.clone()),headers.clone(),Path(project.clone()),Json(SaveTask{task:again,expected_version:0})).await.unwrap_or_else(|error|panic!("{typed} sent again: {error:?}"));
+            assert_eq!(repeated.0,created.0);
+        }
+        for refused in ["-0001-12-31","+10000-01-01","2026-02-30"]{
+            let mut task=Task::default();task.title=format!("Refused {refused}");task.description="Due date form".into();task.due_date=Some(refused.into());
+            assert!(matches!(create_task(State(app.clone()),headers.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await,Err(ApiError(StatusCode::BAD_REQUEST,_))),"{refused}");
+        }
+        // Earlier versions stored the typed form, including signed years.
+        let mut state=load(&app,&project,&user,false).await.unwrap().state;
+        let mut stored=Task::default();stored.id="stored-signed".into();stored.reference="stored-signed".into();stored.title="Stored signed".into();stored.description="Due date form".into();stored.due_date=Some("-0001-12-31".into());
+        state.tasks.push(stored);
+        app.db.execute(stmt(&app.db,"UPDATE projects SET state=? WHERE id=?",vec![serde_json::to_string(&state).unwrap().into(),project.clone().into()])).await.unwrap();
+        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02"})).unwrap();
+        let response=diagram(State(app),headers,Path(project),Query(query)).await;
+        let response=response.unwrap_or_else(|error|panic!("The diagram refused stored due dates: {error:?}"));
+        let svg=String::from_utf8(axum::body::to_bytes(response.into_body(),16*1024*1024).await.unwrap().to_vec()).unwrap();
+        for hover in ["due 2026-01-05","due 2026-01-06","due 0000-02-29","due -0001-12-31","due 2026-11-02"]{assert!(svg.contains(hover),"{hover} missing");}
+    }
+    #[tokio::test]
+    async fn f4_a_title_of_thousands_of_words_is_drawn_or_refused_within_the_render_limit(){
+        let (mut app,headers,_,project,_,_)=stored_project().await;
+        app.renderer=Arc::new(crate::renderer::Renderer::new(Duration::from_secs(2)));
+        let mut task=Task::default();task.title=(0..5000).map(|word|format!("word{word}")).collect::<Vec<_>>().join(" ");task.description="Huge title".into();
+        let created=create_task(State(app.clone()),headers.clone(),Path(project.clone()),Json(SaveTask{task,expected_version:0})).await.unwrap();
+        assert_eq!(created.0.title.split(' ').count(),5000);
+        let started=std::time::Instant::now();
+        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-02"})).unwrap();
+        match diagram(State(app.clone()),headers.clone(),Path(project.clone()),Query(query)).await{
+            Ok(response)=>assert_eq!(response.status(),StatusCode::OK),
+            Err(ApiError(status,message))=>{assert_eq!(status,StatusCode::SERVICE_UNAVAILABLE);assert!(message.contains("RENDER_SECONDS"),"{message}");}
+        }
+        assert!(started.elapsed()<Duration::from_secs(10),"the drawing ran {:?}",started.elapsed());
+        let query=serde_json::from_value(json!({"format":"svg","today":"2026-11-03"})).unwrap();
+        assert!(matches!(diagram(State(app),headers,Path(project),Query(query)).await,Ok(_)|Err(ApiError(StatusCode::SERVICE_UNAVAILABLE,_))),"the service still answers");
     }
     #[tokio::test]
     async fn f11_advisory_dependencies_preserve_cycle_checks_and_saved_history(){

@@ -6,7 +6,7 @@ if (process.env.GITHUB_ACTIONS !== 'true') {
 
 for (const [command, args] of [
   ['sudo', ['apt-get', 'update']],
-  ['sudo', ['apt-get', 'install', '--yes', '--no-install-recommends', 'plantuml', 'graphviz', 'python3', 'python3-pil', 'fontconfig']],
+  ['sudo', ['apt-get', 'install', '--yes', '--no-install-recommends', 'plantuml', 'graphviz']],
   ['npm', ['run', 'setup:browsers', '--', '--with-deps']],
   ['npm', ['test']]
 ]) {

@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type KeyboardEvent, type PointerEvent } from 'react';
 import { GripVertical } from 'lucide-react';
-import { descendants, statuses, type Task, type User } from './types';
+import { useTaskPreviewTargets } from './TaskPreview';
+import { useWorkflow } from './Workflow';
+import { shortDate } from './DateInput';
+import { descendants, type Task, type Person } from './types';
 
 type Destination={parent_id:string|null;before_id:string|null;target:string|null;position:'before'|'after'|'inside'|'root'};
 type Gesture={task:Task;tasks:Task[];sequence:number;destination:Destination;pointer:number|null;x:number;y:number;started:boolean;valid:boolean};
-interface Props {tasks:Task[];users:User[];selected:string|null;sequence:number;canEdit:boolean;onMove:(task:Task,destination:Destination,sequence:number)=>Promise<void>;onEdit:(task:Task,titleOnly?:boolean)=>void;onFocus:(id:string|null)=>void;onContext:(task:Task,x:number,y:number)=>void}
-const icons=['⬜','📄','⏳','🔀','✅','⏸','❌'];
+interface Props {tasks:Task[];users:Person[];selected:string|null;sequence:number;canEdit:boolean;onMove:(task:Task,destination:Destination,sequence:number)=>Promise<void>;onEdit:(task:Task,titleOnly?:boolean)=>void;onFocus:(id:string|null)=>void;onContext:(task:Task,x:number,y:number)=>void}
 export function TaskList({tasks,users,selected,sequence,canEdit,onMove,onEdit,onFocus,onContext}:Props){
+  const workflow=useWorkflow();
+  const previewTarget=useTaskPreviewTargets();
   const [collapsed,setCollapsed]=useState<Set<string>>(()=>new Set());
   const [active,setActive]=useState<Gesture|null>(null);const gesture=useRef<Gesture|null>(null);const root=useRef<HTMLElement>(null);
   const [busy,setBusy]=useState(false);const [message,setMessage]=useState('');const click=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
@@ -67,10 +71,10 @@ export function TaskList({tasks,users,selected,sequence,canEdit,onMove,onEdit,on
       const owners=task.owners.map(id=>users.find(user=>user.id===id)?.username??id);
       const children=siblings(available,task.id);const expanded=!collapsed.has(task.id);
       return <li key={task.id} data-task-id={task.id} data-reference={task.reference} data-parent={task.parent_id??''}>
-        <div className="list-row" data-task-row={task.id} data-selected={task.id===selected} data-drop={active?.valid&&active.destination.target===task.id?active.destination.position:undefined} data-moving={active?.task.id===task.id} title={`${task.description}${task.due_date?' · '+task.due_date:''}`} onContextMenu={event=>{event.preventDefault();onContext(task,event.clientX,event.clientY);}} onDoubleClick={event=>{if(!(event.target as Element).closest('button'))onEdit(task);}}>
+        <div className="list-row" {...workflow.marks(task)} data-task-row={task.id} data-selected={task.id===selected} data-drop={active?.valid&&active.destination.target===task.id?active.destination.position:undefined} data-moving={active?.task.id===task.id} onContextMenu={event=>{event.preventDefault();onContext(task,event.clientX,event.clientY);}} onDoubleClick={event=>{if(!(event.target as Element).closest('button'))onEdit(task);}}>
           <button className="list-handle" type="button" aria-label={`Move ${task.title}`} aria-describedby="list-move-help" aria-pressed={active?.task.id===task.id} disabled={!canEdit||busy||task.archived} onPointerDown={event=>pointerDown(event,task)} onKeyDown={event=>keyDown(event,task)}><GripVertical aria-hidden="true"/></button>
           {children.length?<button className="list-expander" type="button" aria-label={`${expanded?'Collapse':'Expand'} ${task.title}`} aria-expanded={expanded} onClick={()=>setCollapsed(previous=>{const next=new Set(previous);if(next.has(task.id))next.delete(task.id);else next.add(task.id);return next;})}><svg viewBox="0 0 16 16" aria-hidden="true"><path d={expanded?'M3 5 8 10 13 5':'M5 3 10 8 5 13'}/></svg></button>:<span className="list-expander-space"/>}
-          <span className="markdown-entry"><span className="list-metadata"><span className="task-meta-cell" title={task.status}>{icons[statuses.indexOf(task.status as typeof statuses[number])]??icons[0]}</span><span className="task-meta-cell" title="Priority">{task.priority}</span><span className="task-meta-cell" title="Complexity">{task.complexity}</span></span><span className="list-content"><button className="list-title" type="button" aria-current={task.id===selected?'true':undefined} onClick={()=>titleClick(task)} onDoubleClick={()=>{clearTimeout(click.current);onEdit(task,true);}}>{task.title}</button>{task.description&&<span className="list-description"> - {task.description}</span>}{owners.length>0&&<span className="list-owners"> [{owners.join(',')}]</span>}{task.next_week&&<span title="Planned next week"> ^</span>}</span>{task.due_date&&<time className="list-due" dateTime={task.due_date}>{new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date(`${task.due_date}T12:00:00`))}</time>}</span>
+          <span className="markdown-entry"><span className="list-metadata"><span className="task-meta-cell" title={task.status}>{workflow.status(task.status)?.marker}</span><span className="task-meta-cell" title="Priority">{task.priority}</span><span className="task-meta-cell" title="Complexity">{task.complexity}</span></span><span {...previewTarget(task)} className="list-content"><button className="list-title" type="button" aria-current={task.id===selected?'true':undefined} onClick={()=>titleClick(task)} onDoubleClick={()=>{clearTimeout(click.current);onEdit(task,true);}}>{task.title}</button>{task.description&&<span className="list-description"> - {task.description}</span>}{owners.length>0&&<span className="list-owners"> [{owners.join(',')}]</span>}</span>{task.due_date&&<time className="list-due" dateTime={task.due_date}>{shortDate(task.due_date)}</time>}</span>
         </div>{children.length>0&&expanded&&branch(task.id)}
       </li>;
     })}</ul>;

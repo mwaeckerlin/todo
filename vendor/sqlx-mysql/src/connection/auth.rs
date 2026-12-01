@@ -133,8 +133,8 @@ async fn encrypt_rsa<'s>(
     password: &'s str,
     _nonce: &'s Chain<Bytes, Bytes>,
 ) -> Result<Vec<u8>, Error> {
-    // SECURITY-WORKAROUND: RUSTSEC-2023-0071, SQLx 0.8.6; reviewed 2026-10-31.
-    // Remove when SQLx no longer requires the affected RSA implementation.
+    // SECURITY-WORKAROUND: RUSTSEC-2023-0071, SQLx 0.8.6; reviewed 2026-11-29, next review 2026-12-31.
+    // Remove when the project moves to SQLx 0.9.1, whose MySQL driver uses the patched rsa 0.10.0.
     if stream.is_tls {
         return Ok(to_asciz(password));
     }

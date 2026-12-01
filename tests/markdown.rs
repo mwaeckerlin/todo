@@ -43,21 +43,30 @@ fn f3_entries_without_identifiers_keep_identity_between_preview_and_reimport(){
 
 #[test]
 fn f3_owners_details_nested_lists_and_code_round_trip() {
-    let source = "# Task Tree\n\n- ⏳H5 20261115 Dashboard - Improve Navigation [alice,bob] #dashboard ^\n  - ⬜M2 Links - Add Links #links\n\n# dashboard Dashboard\n\n## Goal\n\nKeep **all** details.\n\n- A detail list\n\n```markdown\n# example Example\n- ⬜H2 Fake - This Is Code #fake\n```\n";
+    let source = "# Task Tree\n\n- ⏳H5 20261115 Dashboard - Improve Navigation [alice,bob] #dashboard ^\n  - ⬜M2 Links - Add Links #links\n\n# Dashboard (#dashboard)\n\n## Goal\n\nKeep **all** details.\n\n- A detail list\n\n```markdown\n# Example (#example)\n- ⬜H2 Fake - This Is Code #fake\n```\n";
     let tree = parse(source, &HashMap::new()).unwrap();
     assert_eq!(tree.tasks.len(), 2);
     assert_eq!(tree.tasks[0].owners, vec!["alice", "bob"]);
     assert_eq!(tree.tasks[1].parent_id.as_deref(), Some(tree.tasks[0].id.as_str()));
-    assert!(tree.tasks[0].details.contains("# example"));
+    assert!(tree.tasks[0].details.contains("# Example"));
     let text = render(&tree.tasks, &tree.preamble).unwrap();
+    assert!(text.contains("# Dashboard (#dashboard)"));
     let again = parse(&text, &HashMap::new()).unwrap();
     assert_eq!(tree.tasks, again.tasks);
     assert_eq!(tree.preamble, again.preamble);
 }
 
 #[test]
+fn f3_legacy_identifier_first_detail_heading_remains_readable() {
+    let source = "# Task Tree\n\n- ⬜H1 Dashboard - Improve Navigation #dashboard\n\n# dashboard Dashboard\n\nLegacy details.";
+    let tree = parse(source, &HashMap::new()).unwrap();
+    assert_eq!(tree.tasks[0].details, "Legacy details.");
+    assert!(render(&tree.tasks, &tree.preamble).unwrap().contains("# Dashboard (#dashboard)"));
+}
+
+#[test]
 fn f3_invalid_dates_duplicates_and_indentation_are_rejected() {
-    for source in ["- ⬜H1 20260230 A - B #a", "- ⬜H1 A - B #a\n- ⬜H1 B - C #a", "- ⬜H1 A - B\n    - ⬜H1 B - C", "- ⬜H1 A - B #a\n\n# missing Missing\nDetails"] {
+    for source in ["- ⬜H1 20260230 A - B #a", "- ⬜H1 A - B #a\n- ⬜H1 B - C #a", "- ⬜H1 A - B\n    - ⬜H1 B - C", "- ⬜H1 A - B #a\n\n# Missing (#missing)\nDetails"] {
         assert!(parse(source, &HashMap::new()).is_err(), "{source}");
     }
 }
@@ -73,7 +82,7 @@ fn f3_literal_brackets_and_title_separators_round_trip() {
 
 #[test]
 fn f3_archived_subtrees_export_without_orphan_detail_chapters() {
-    let mut tree=parse("- ⬜H1 Parent - Work #parent\n  - ⬜M1 Child - Work #child\n- ⬜L1 Visible - Work #visible\n\n# child Child\n\n## Details\n\nRetained in JSON.", &HashMap::new()).unwrap();
+    let mut tree=parse("- ⬜H1 Parent - Work #parent\n  - ⬜M1 Child - Work #child\n- ⬜L1 Visible - Work #visible\n\n# Child (#child)\n\n## Details\n\nRetained in JSON.", &HashMap::new()).unwrap();
     tree.tasks[0].archived=true;
     let output=render(&tree.tasks,&tree.preamble).unwrap();
     let parsed=parse(&output,&HashMap::new()).unwrap();
@@ -82,9 +91,9 @@ fn f3_archived_subtrees_export_without_orphan_detail_chapters() {
 
 #[test]
 fn f3_detail_indentation_html_and_hard_breaks_round_trip(){
-    let source="```markdown\n- ⬜H1 Example - Not A Task #example\n```\n\n- ⬜H1 First - Work #first\n- ⬜M2 Second - Work #second\n\n# first First\n\n    let value = 1;\n    # An indented code example\n\nParagraph  \nnext line\n\n<pre>\n# second This Is Literal HTML Content\n</pre>\n\n# second Second\n\n## Actual Details\n\nKeep the second task separate.";
+    let source="```markdown\n- ⬜H1 Example - Not A Task #example\n```\n\n- ⬜H1 First - Work #first\n- ⬜M2 Second - Work #second\n\n# First (#first)\n\n    let value = 1;\n    # An indented code example\n\nParagraph  \nnext line\n\n<pre>\n# Second (#second) This Is Literal HTML Content\n</pre>\n\n# Second (#second)\n\n## Actual Details\n\nKeep the second task separate.";
     let tree=parse(source,&HashMap::new()).unwrap();assert_eq!(tree.tasks.len(),2);
-    assert!(tree.tasks[0].details.starts_with("    let value"));assert!(tree.tasks[0].details.contains("Paragraph  \nnext line"));assert!(tree.tasks[0].details.contains("# second This Is Literal HTML Content"));assert!(tree.tasks[1].details.contains("Actual Details"));
+    assert!(tree.tasks[0].details.starts_with("    let value"));assert!(tree.tasks[0].details.contains("Paragraph  \nnext line"));assert!(tree.tasks[0].details.contains("# Second (#second) This Is Literal HTML Content"));assert!(tree.tasks[1].details.contains("Actual Details"));
     let output=render(&tree.tasks,&tree.preamble).unwrap();let again=parse(&output,&HashMap::new()).unwrap();assert_eq!(tree.tasks,again.tasks);
 }
 

@@ -12,6 +12,7 @@ const visual=process.argv.includes('--visual');
 const runtimeProof=process.argv.includes('--runtime-proof');
 const workspaceProof=process.argv.includes('--workspace-proof');
 const sidebarProof=process.argv.includes('--sidebar-proof');
+const visualIdentity=process.argv.includes('--visual-identity');
 const environment=testEnvironment();
 const legacyProxy={command:['traefik','--configFile=/etc/traefik/legacy.yml']};
 function browserEnvironment(negative){return {TODO_TEST_BASE_PATH:negative?'':'/todo',TODO_TEST_URL:negative?new URL(environment.TODO_TEST_URL).origin:environment.TODO_TEST_URL};}
@@ -75,16 +76,15 @@ try{
   if(visual){
     if(!await checked('Restore diagnostic image','docker',['load','--input','artifacts/runtime-baseline-image.tar']))throw new Error('The preserved diagnostic image could not load.');
     await checked('Container termination before correction','node',['tests/lifecycle.mjs','mwaeckerlin/todo','diagnostic']);
-  }else{
+  }else if(!visualIdentity){
   await checked('Architecture diagrams','npm',['run','build:docs']);
   await checked('Documentation contracts','npm',['run','test:docs']);
   await checked('Shared design definitions','npm',['run','test:styles']);
-  await checked('Original renderer provenance and output parity','npm',['run','test:renderer']);
+  await checked('Task-tree renderer output parity','npm',['run','test:renderer']);
   if(!await checked('Browser test discovery','npm',['run','test:inventory']))throw new Error('Browser tests could not be loaded.');
   await checked('Compose syntax','npm',['run','test:compose']);
   await checked('JavaScript dependency audit','npm',['run','test:audit']);
   await checked('Rust dependency audit','npm',['run','test:audit:rust']);
-  await checked('Python renderer dependency audit','npm',['run','test:audit:python']);
   const built=await checked('Frontend and Rust build','npm',['run','build:app']);
   if(built)await checked('Rust tests','npm',['run','test:backend']);
   const image=await checked('Docker deliverable build','npm',['run','build']);
@@ -103,6 +103,26 @@ try{
     if(!await checked('Visual fixture','npx',['playwright','test','--project=chromium','--grep','runtime print fixture','--output','artifacts/diagnostic-fixture']))throw new Error('The diagnostic visual fixture could not be created.');
     await checked('Printed task titles and history before correction','node',['tests/print.mjs','diagnostic']);
     await checked('Responsive design diagnostic','node',['tests/scanner.mjs','diagnostic']);
+  }else if(visualIdentity){
+    const recorded=JSON.parse(await readFile('artifacts/runtime-baseline-image.json','utf8')),baseline=recorded.image;
+    const current=spawnSync('docker',['image','inspect','--format','{{.Id}}','mwaeckerlin/todo'],{encoding:'utf8'}).stdout.trim();
+    if(!/^sha256:[a-f0-9]{64}$/.test(current)||current===recorded.id)throw new Error(`Build the current image first: mwaeckerlin/todo is ${current||'missing'}, the baseline is ${recorded.id}.`);
+    const container=spawnSync('docker',['create','mwaeckerlin/todo'],{encoding:'utf8'}).stdout.trim();
+    try{
+      const listing=spawnSync('sh',['-c',`docker export ${container} | tar -t`],{encoding:'utf8',maxBuffer:64*1024*1024});
+      if(listing.status!==0)throw new Error(`The current image could not be listed: ${listing.stderr}`);
+      const python=listing.stdout.split('\n').filter(file=>/(^|\/)python/i.test(file));
+      if(python.length)throw new Error(`The current image still contains Python: ${python.slice(0,5).join(', ')}`);
+    }finally{spawnSync('docker',['rm',container]);}
+    await writeFile('artifacts/visual-identity.compose.json',JSON.stringify({services:{todo:{image:baseline}}}));
+    await writeFile('artifacts/visual-identity-url.txt',`${environment.TODO_TEST_URL}/`);
+    for(const label of ['baseline','current']){
+      const args=label==='baseline'?[...compose,'-f','artifacts/visual-identity.compose.json','up','-d','--no-build','--no-deps','--force-recreate','todo']:[...compose,'up','-d','--no-build','--no-deps','--force-recreate','todo'];
+      if(await command(`${label} application`,'docker',args)!==0)throw new Error(`Cannot start the ${label} application.`);
+      await waitFor(`${environment.TODO_TEST_URL}/health`);await providerReady();
+      if(!await checked(`${label} views and exports`,'node',['tests/visual-identity.mjs','capture',label]))throw new Error(`The ${label} views could not be captured.`);
+    }
+    await checked('Pixel comparison of views and exports','node',['tests/visual-identity.mjs','compare']);
   }else{
   if(sidebarProof){
     const previous=JSON.parse(await readFile('artifacts/sidebar-baseline-image.json','utf8')).id;
@@ -113,7 +133,7 @@ try{
     if(await command('Restore current deliverable tag','docker',['image','tag',corrected,'mwaeckerlin/todo'])!==0)throw new Error('Cannot restore the current deliverable tag.');
     for(let round=1;round<=2;round++)for(const negative of [true,false]){
       const label=`sidebar-${negative?'negative':'positive'}-${round}`;
-      const args=negative?[...compose,'-f','artifacts/sidebar-baseline.compose.json','up','-d','--no-build','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--force-recreate','todo','proxy'];
+      const args=negative?[...compose,'-f','artifacts/sidebar-baseline.compose.json','up','-d','--no-build','--no-deps','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--no-deps','--force-recreate','todo','proxy'];
       if(await command(label+' application','docker',args)!==0)throw new Error('Cannot start the sidebar proof application.');
       await waitFor(`${environment.TODO_TEST_URL}/health`);
       const report=path.join(root,'artifacts',`${label}.json`);
@@ -137,7 +157,7 @@ try{
     for(let round=1;round<=2;round++)for(const negative of [true,false]){
       const label=`runtime-${negative?'negative':'positive'}-${round}`;
       if(workspaceProof){
-        const args=negative?[...compose,'-f','artifacts/runtime-baseline.compose.json','up','-d','--no-build','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--force-recreate','todo','proxy'];
+        const args=negative?[...compose,'-f','artifacts/runtime-baseline.compose.json','up','-d','--no-build','--no-deps','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--no-deps','--force-recreate','todo','proxy'];
         if(await command(label+' workspace application','docker',args)!==0)throw new Error('Cannot start workspace proof application.');
         await waitFor(`${environment.TODO_TEST_URL}/health`);await browsers(`workspace-${negative?'negative':'positive'}-${round}`,negative,false,true);
       }
@@ -145,7 +165,7 @@ try{
       const code=await command(label+' termination','node',['tests/lifecycle.mjs',negative?baseline:'mwaeckerlin/todo',label]);
       const stop=JSON.parse(await readFile(`artifacts/${label}-lifecycle.json`,'utf8'));
       if(stop.image_id!==(negative?previous:corrected)||!stop.ready||stop.oom_killed||stop.stop_signal!=='SIGTERM'||(negative?(code===0||stop.exit_code!==137):(code!==0||stop.exit_code!==0)))throw new Error(`Unexpected termination proof: ${JSON.stringify(stop)}`);
-      const args=negative?[...compose,'-f','artifacts/runtime-baseline.compose.json','up','-d','--no-build','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--force-recreate','todo','proxy'];
+      const args=negative?[...compose,'-f','artifacts/runtime-baseline.compose.json','up','-d','--no-build','--no-deps','--force-recreate','todo','proxy']:[...compose,'up','-d','--no-build','--no-deps','--force-recreate','todo','proxy'];
       if(await command(label+' application','docker',args)!==0)throw new Error('Cannot start runtime proof application.');
       await waitFor(`${environment.TODO_TEST_URL}/health`);
       if(!await checked(label+' fixture','npx',['playwright','test','--project=chromium','--grep','runtime print fixture','--output',`artifacts/${label}-fixture`],browserEnvironment(negative)))throw new Error('Cannot create the runtime print fixture.');
@@ -168,9 +188,9 @@ try{
       if(present.status!==0&&await command('Restore preserved baseline','docker',['load','--input','artifacts/baseline-image.tar'])!==0)throw new Error('The preserved baseline image could not be restored.');
       await writeFile('artifacts/baseline.compose.json',JSON.stringify({services:{todo:{image:baseline},proxy:legacyProxy}}));
       for(let round=1;round<=2;round++){
-        if(await command('Original application baseline','docker',[...compose,'-f','artifacts/baseline.compose.json','up','-d','--no-build','--force-recreate','todo','proxy'])!==0)throw new Error('The baseline application could not start.');
+        if(await command('Original application baseline','docker',[...compose,'-f','artifacts/baseline.compose.json','up','-d','--no-build','--no-deps','--force-recreate','todo','proxy'])!==0)throw new Error('The baseline application could not start.');
         await waitFor(`${environment.TODO_TEST_URL}/health`);await browsers(`reported-negative-${round}`,true,true);
-        if(await dc('up','-d','--no-build','--force-recreate','todo','proxy')!==0)throw new Error('The corrected application could not start.');
+        if(await dc('up','-d','--no-build','--no-deps','--force-recreate','todo','proxy')!==0)throw new Error('The corrected application could not start.');
         await waitFor(`${environment.TODO_TEST_URL}/health`);await browsers(`reported-positive-${round}`,false,true);
       }
     }
@@ -182,8 +202,8 @@ try{
   await dc('restart','todo','database');await waitFor(`${environment.TODO_TEST_URL}/health`);await checked('PostgreSQL persistence after restart','node',['tests/persistence.mjs']);
   for(const driver of ['mysql','mariadb']){
     await dc('up','-d','--wait',driver);environment.TODO_DATABASE_URL=`mysql://todo:local-test-database@${driver}/todo?ssl-mode=required`;
-    if(await dc('up','-d','--force-recreate','todo')!==0){failures.push(`${driver} start failed`);continue;}
-    await waitFor(`${environment.TODO_TEST_URL}/health`);await browsers(driver);
+    if(await dc('up','-d','--no-deps','--force-recreate','todo')!==0){failures.push(`${driver} start failed`);continue;}
+    await waitFor(`${environment.TODO_TEST_URL}/health`);await providerReady();await browsers(driver);
     await dc('restart','todo',driver);await waitFor(`${environment.TODO_TEST_URL}/health`);await checked(`${driver} persistence after restart`,'node',['tests/persistence.mjs']);
   }
   await checked('Responsive design scanner','node',['tests/scanner.mjs']);

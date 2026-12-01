@@ -1,10 +1,10 @@
 /* Connect the shared task-tree element to the project editor. */
 export function connectOriginalTree(host, environment) {
   const native=host.renderer;
-  const {document,NODES,STATUS,WEEK,BORDER,THEME,SVG,svg,circles,labelLayer,ancestors,inside,fill,stroke,show,open,labels}=native;
+  const {document,NODES,STATUS,WEEK,BORDER,DUE,THEME,SVG,svg,circles,labelLayer,ancestors,inside,fill,stroke,open,labels,refreshLegend}=native;
   const observers=[];
   const observe=(callback,target,options)=>{const observer=new MutationObserver(callback);observer.observe(target,options);observers.push(observer);};
-  document.documentElement.style.setProperty('--tree-focus',WEEK['this'][1]);
+  document.documentElement.style.setProperty('--tree-focus',THEME.ink);
   const legend=document.createElement('details');legend.className='tree-legend';
   const legendLabel=document.createElement('summary');legendLabel.textContent='Legend';legend.appendChild(legendLabel);
   const originalLegend=document.querySelector('body>main>aside');originalLegend.before(legend);legend.appendChild(originalLegend);
@@ -15,6 +15,7 @@ export function connectOriginalTree(host, environment) {
   let timer,generation=0,applied=new URL(environment.url,location.href).href,requested='',hostReference,loading='';
   let identities=new Map(),pendingIdentities=new Map();
   let navigation=0,appliedNavigation;
+  const detail=document.getElementById('detail');detail.hidden=true;
   const identity=(reference,map=identities)=>reference?(map.get(reference)??reference):'';
   document.documentElement.dataset.source=applied;
   const send=(action,index,extra={})=>environment.emit({action,taskId:identity(NODES[index]?.id),reference:NODES[index]?.id??'',...extra});
@@ -27,15 +28,26 @@ export function connectOriginalTree(host, environment) {
   function decorate(circle,index){
     if(!circle)return;
     const data=NODES[index];circle.setAttribute('role','button');circle.setAttribute('tabindex','0');circle.setAttribute('aria-label',`Bubble ${data.title}`);
-    circle.dataset.status=Object.keys(STATUS).indexOf(data.status)>=0?['open','planned','in_work','merged','done','waiting','dropped'][Object.keys(STATUS).indexOf(data.status)]:'';
+    circle.dataset.status=THEME.statuses?.find(status=>status.marker===data.status)?.id??({'⬜':'open','📄':'planned','⏳':'in_work','🔀':'merged','✅':'done','⏸':'waiting','❌':'dropped'}[data.status]??'');
     circle.dataset.priority=data.priority;circle.dataset.reference=data.id;circle.dataset.index=index;circle.dataset.parent=data.parent;
     circle.dataset.taskId=identity(data.id);
   }
   circles.forEach(decorate);
   for(const event of ['mouseenter','mousemove','mouseleave'])document.addEventListener(event,input=>{
     const index=node(input.target);if(index<=0)return;input.stopImmediatePropagation();
-    if(event==='mouseleave')document.getElementById('detail').hidden=true;else show(index,input);
+    detail.hidden=true;
+    if(event==='mouseleave')send('preview-leave',index);else send('preview',index,{x:input.clientX,y:input.clientY});
   },true);
+  let hold,heldUntil=0,touchOrigin;
+  const cancelHold=()=>clearTimeout(hold);
+  document.addEventListener('pointerdown',event=>{
+    cancelHold();const index=node(event.target);if(index<=0||event.pointerType!=='touch')return;
+    touchOrigin={x:event.clientX,y:event.clientY};
+    hold=setTimeout(()=>{heldUntil=Date.now()+1500;send('preview',index,{...touchOrigin,pinned:true});},600);
+  },true);
+  document.addEventListener('pointermove',event=>{if(touchOrigin&&Math.hypot(event.clientX-touchOrigin.x,event.clientY-touchOrigin.y)>8)cancelHold();},true);
+  document.addEventListener('pointerup',cancelHold,true);
+  document.addEventListener('pointercancel',cancelHold,true);
   function applyFocus(){
     const target=identity(requested?`#${requested}`:'',pendingIdentities);
     const index=NODES.findIndex(item=>identity(item.id)===target);
@@ -52,8 +64,14 @@ export function connectOriginalTree(host, environment) {
       const html=await response.text();if(current!==generation)return;
       const parsed=new DOMParser().parseFromString(html,'text/html');const script=parsed.getElementById('task-tree-data');
       if(!script)throw new Error('The updated task drawing contains no task data. Retry the drawing.');
-      const next=JSON.parse(script.textContent).NODES;const old=new Map(NODES.map((item,index)=>[identity(item.id),circles[index]]));
-      const detail=document.getElementById('detail');const hovered=detail.hidden?null:identity(detail.dataset.reference);
+      const payload=JSON.parse(script.textContent);const next=payload.NODES;
+      if(!Array.isArray(next)||!next.length||!payload.STATUS||!payload.WEEK||!payload.BORDER||!payload.THEME||!Array.isArray(payload.DUE)||next.some(item=>!Array.isArray(payload.STATUS[item.status])||!Number.isFinite(item.x)||!Number.isFinite(item.y)||!Number.isFinite(item.r)))throw new Error('The updated task drawing contains invalid task data. Retry the drawing.');
+      const mappings=[[STATUS,payload.STATUS],[WEEK,payload.WEEK],[BORDER,payload.BORDER],[THEME,payload.THEME]];
+      const workflowChanged=mappings.some(([current,next])=>JSON.stringify(current)!==JSON.stringify(next))||JSON.stringify(DUE)!==JSON.stringify(payload.DUE);
+      for(const [current,next]of mappings){for(const key of Object.keys(current))delete current[key];Object.assign(current,next);}
+      DUE.splice(0,DUE.length,...payload.DUE);
+      if(workflowChanged){document.documentElement.style.setProperty('--tree-focus',THEME.ink);refreshLegend();}
+      const old=new Map(NODES.map((item,index)=>[identity(item.id),circles[index]]));
       const rings=new Map([...svg.querySelectorAll('circle[data-ring]')].map(ring=>[identity(NODES[Number(ring.dataset.ring)]?.id),ring]));
       const ancestorsBefore=ancestors(native.focus).map(index=>identity(NODES[index].id)).reverse();
       const included=new Set(next.map(item=>identity(item.id,nextIdentities)));for(const [id,circle]of old)if(circle&&!included.has(id))circle.remove();for(const [id,ring]of rings)if(!included.has(id))ring.remove();
@@ -71,27 +89,29 @@ export function connectOriginalTree(host, environment) {
         return circle;
       });
       circles.splice(0,circles.length,...updated);labels();applied=absolute.href;document.documentElement.dataset.source=applied;applyFocus();
-      if(hovered){const index=NODES.findIndex(item=>identity(item.id)===hovered);if(index>0&&inside(index,native.focus))show(index,{clientX:Number(detail.dataset.pointerX),clientY:Number(detail.dataset.pointerY)});else detail.hidden=true;}
       send('updated',native.focus);
     }catch(error){if(current===generation)send('error',native.focus,{message:error.message});}finally{if(current===generation)loading='';}
   }
   document.addEventListener('click',event=>{
     const index=node(event.target);
-    if(index>0){event.stopImmediatePropagation();event.preventDefault();clearTimeout(timer);timer=setTimeout(()=>send('focus',index),250);}
+    if(index>0){event.stopImmediatePropagation();event.preventDefault();clearTimeout(timer);if(heldUntil>Date.now()){heldUntil=0;return;}timer=setTimeout(()=>send('focus',index),250);}
     else if(event.target===svg||event.target===chart||event.target===document.querySelector('body>main')||event.target===document.body){event.stopImmediatePropagation();send('up',native.focus);}
     else if(event.target.closest('#path button'))queueMicrotask(()=>send('focus',native.focus));
   },true);
   document.addEventListener('dblclick',event=>{const index=node(event.target);if(index>0){event.stopImmediatePropagation();event.preventDefault();clearTimeout(timer);const titleOnly=[...labelLayer.querySelectorAll(`text[data-label-for="${index}"]`)].some(label=>{const matrix=label.getScreenCTM();return matrix&&label.getCharNumAtPosition(new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse()))>=0;});send('edit',index,{titleOnly});}},true);
-  document.addEventListener('contextmenu',event=>{const index=node(event.target);if(index>0){event.preventDefault();event.stopImmediatePropagation();send('context',index,{x:event.clientX,y:event.clientY});}},true);
+  document.addEventListener('contextmenu',event=>{const index=node(event.target);if(index>0){event.preventDefault();event.stopImmediatePropagation();if(heldUntil>Date.now())return;send('context',index,{x:event.clientX,y:event.clientY});}},true);
   document.addEventListener('keydown',event=>{
     const index=node(event.target);
     if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();send('up',native.focus);}
+    else if(index>0&&event.altKey&&event.key==='ArrowDown'){event.preventDefault();event.stopImmediatePropagation();const box=event.target.getBoundingClientRect();send('preview',index,{x:box.left,y:box.bottom,pinned:true});}
     else if(index>0&&event.key==='Enter'){event.preventDefault();send('focus',index);}
     else if(index>0&&event.key==='F2'){event.preventDefault();send('edit',index,{titleOnly:true});}
     else if(index>0&&(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10')){event.preventDefault();const box=circles[index].getBoundingClientRect();send('context',index,{x:box.left+box.width/2,y:box.top+box.height/2});}
   },true);
+  document.addEventListener('focusin',event=>{const index=node(event.target);if(index>0){const box=event.target.getBoundingClientRect();send('preview',index,{x:box.left,y:box.bottom});}},true);
+  document.addEventListener('focusout',event=>{const index=node(event.target);if(index>0)send('preview-leave',index);},true);
   const sync=host=>{pendingIdentities=new Map((host.identities??[]).map(item=>[item.reference,item.id]));if(!identities.size){identities=new Map(pendingIdentities);circles.forEach(decorate);}requested=host.reference??'';navigation=host.navigation??0;applyFocus();if(host.url)void update(host.url);};
   observe(()=>{for(const label of labelLayer.querySelectorAll('text[data-label-for]'))label.dataset.reference=NODES[Number(label.dataset.labelFor)].id;},labelLayer,{childList:true});
   document.fonts.ready.then(()=>send('ready',native.focus));
-  return {sync,dispose:()=>{clearTimeout(timer);++generation;observers.forEach(observer=>observer.disconnect());narrow.removeEventListener('change',legendLayout);}};
+  return {sync,dispose:()=>{cancelHold();clearTimeout(timer);++generation;observers.forEach(observer=>observer.disconnect());narrow.removeEventListener('change',legendLayout);}};
 }

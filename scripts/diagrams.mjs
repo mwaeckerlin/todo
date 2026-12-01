@@ -6,6 +6,9 @@ for(const match of source.matchAll(/```plantuml\n(@startuml ([a-z-]+)[\s\S]*?@en
   for(const format of ['svg','png']){
     const result=spawnSync('plantuml',[`-t${format}`,'-pipe'],{input:match[1],maxBuffer:16*1024*1024,timeout:60000});
     if(result.status!==0)throw new Error(`Diagram ${match[2]} could not be rendered: ${result.stderr}`);
-    await writeFile(format==='svg'?`doc/${match[2]}.svg`:`artifacts/docs/${match[2]}.png`,result.stdout);
+    const target=format==='svg'?`doc/${match[2]}.svg`:`artifacts/docs/${match[2]}.png`;
+    // The versioned SVG is rewritten only when its drawing changed, so an unchanged diagram leaves the checkout untouched.
+    const current=await readFile(target).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+    if(!current?.equals(result.stdout))await writeFile(target,result.stdout);
   }
 }

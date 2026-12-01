@@ -48,8 +48,18 @@ pub struct ProjectState {
     pub sprints: Vec<Sprint>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-pub struct User { pub id: String, pub username: String, #[serde(default)] pub role:String }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct User {
+    pub id: String, pub username: String, #[serde(default)] pub role:String,
+    #[serde(default)] pub roles:Vec<String>, #[serde(default)] pub permissions:Vec<String>,
+    #[serde(default)] pub authentik_admin:bool,
+}
+impl User { pub fn allows(&self, permission:&str)->bool { self.permissions.iter().any(|value|value==permission) } }
+
+/// What other users see of a person: identity, name and the coarse role label; roles, grants and provider administration stay in the person's own session.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Person { pub id: String, pub username: String, #[serde(default)] pub role:String }
+impl User { pub fn person(&self)->Person { Person{id:self.id.clone(),username:self.username.clone(),role:self.role.clone()} } }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct Sprint { pub id:String, pub title:String, pub goal:String, pub start_date:String, pub end_date:String, pub status:String }
@@ -60,14 +70,14 @@ pub struct History {
     pub project_id: String,
     pub sequence: i64,
     pub task_id: String,
-    pub actor: User,
+    pub actor: Person,
     pub at: String,
     pub action: String,
     pub fields: Vec<String>,
     pub before: serde_json::Value,
     pub after: serde_json::Value,
     #[serde(default)]
-    pub imported_by: Option<User>,
+    pub imported_by: Option<Person>,
     #[serde(default)]
     pub source_revision_id: Option<String>,
 }
@@ -81,4 +91,4 @@ pub struct Session { pub user: User, pub csrf: String, pub subject:String, pub g
 pub const STATUSES: [&str; 7] = ["open", "planned", "in_work", "merged", "done", "waiting", "dropped"];
 pub const ICONS: [&str; 7] = ["⬜", "📄", "⏳", "🔀", "✅", "⏸", "❌"];
 
-pub fn stamp() -> String { chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true) }
+pub fn stamp() -> String { crate::calendar::stamp() }

@@ -13,6 +13,3 @@ doc
 .github
 *.db*
 *.key
-renderer/font-cache
-font-cache
-renderer/__pycache__

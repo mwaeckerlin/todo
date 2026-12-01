@@ -1,3 +1,25 @@
+- 2026-12-01 **0.1.3**
+  - Resume failed and interrupted tests, then run only the tests that have not yet passed on the final source. Preserve successful results on that source and fail a run whose source changes during execution.
+  - Capture the README views from a sample project with fresh volumes, private image references and a free loopback port, preserving the existing demonstration data. A checkout lock prevents competing captures, and failed resource or image discovery or removal makes the capture fail.
+  - Draw the bubble view, its SVG and the standalone HTML inside the application; every drawing stays identical, and the image contains only the application with its embedded fonts, without Python.
+  - Remove the settings `RENDERER_PYTHON` and `TODO_RENDERER_SOURCE`, which only the former Python renderer read.
+  - Give SVG and HTML exports the project name as their title, and name their embedded font family `TaskTree`. A project name that contains a page placeholder such as `__INK__` stays as written in the HTML export, and a drawing refuses workflow colours other than `#RRGGBB`.
+  - The diagram request no longer reads `week_start` and `week_end`, because the weekly markers are gone.
+  - Draw one task tree at a time and stop a drawing after `RENDER_SECONDS`, 60 by default, with an answer that names the limit; trees deeper than 10000 levels are refused with a clear message. Reject `RENDER_SECONDS` at startup when it is not a positive whole number that the system clock can represent, and name the setting in the error.
+  - Store every due date as `YYYY-MM-DD`, also when typed as `2026-1-5`, refuse years outside 0 to 9999, and keep the diagram and the Markdown export working for tasks saved with the short form.
+  - Report a task tree that cannot be drawn as stored with HTTP 422 and its reason, including a status the workflow no longer defines. Report a renderer fault with HTTP 500; the former HTTP 503 response incorrectly indicated a temporary outage.
+  - Ship the licence notices of the bundled fonts and of the ported musl, d3-hierarchy and CPython code under `/usr/share/licenses/todo/` in the image.
+  - Update the URL parser to a release without a known vulnerability and the bundled SQLite to a version without the page-cache memory disclosure, and replace the date library, which its maintainers no longer maintain.
+  - Write task detail chapters as `# Title (#identifier)` while retaining imports of the former identifier-first heading format.
+  - Redirect signed-out users directly to Authentik and expose provider profile and administrator user-management links.
+  - Persist ordered statuses, priority codes, labels, colors and border widths, plus configurable roles and fixed CRUD permission grants. Reject stale settings saves, values removed while in use and administrator lockout.
+  - Grant the default roles their permissions: Viewers read tasks, projects and project members; Developers also change tasks; Project Managers also create and rename projects and change their membership; Administrators hold every permission.
+  - Show roles, their Authentik groups and their permissions only to users who may read the configuration, by default Administrators; every other user receives only statuses, priorities and the border colour, and sees other users with their name and role label only.
+  - Honor explicit configured status IDs before legacy aliases in Board, filters and editing; count configured completed statuses in sprint progress.
+  - Share status backgrounds and priority borders across Bubbles, Board, child titles and List; add Staged and Deployed defaults. Remove weekly markers and due-date color overrides while retaining legacy import compatibility.
+  - Extend the task preview with scrollable formatted details and labelled status, priority, complexity and due-date fields across task views, remove description icons, keep hover previews from blocking ordinary click actions and support touch holds and keyboard previews, label project dialogs for assistive technology, retain editor drafts and navigation during live changes, and expose import changes through revision history.
+  - A push to a branch cancels the running image pipeline of an earlier commit of that branch; a pipeline started by hand keeps running.
+
 - 2026-11-02 **0.1.2**
   - Organize completed capabilities by product area and retain stable feature references across tasks, specifications and tests.
   - Include the development backlog with completed application features and proposed discussions, chat integrations, notifications and planning improvements.

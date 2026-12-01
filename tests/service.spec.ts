@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
+import { openSignIn } from './sign-in.mjs';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 const createdProjects=new Set<string>();
@@ -10,14 +11,17 @@ test('F3 F4 F5 F12 complex public sample retains its hierarchy in every view', a
   await page.getByRole('tab',{name:'Bubbles',exact:true}).click();
   await expect(tree(page).locator('#svg circle[data-index]').first()).toBeVisible();
   await expect(tree(page).getByRole('button',{name:'Bubble Container Foundations',exact:true})).toBeVisible();
+  await clickCircle(tree(page).getByRole('button',{name:'Bubble Container Foundations',exact:true}));
+  await expect(page.locator('nav.breadcrumbs .breadcrumb-buttons button').last()).toHaveText('Container Foundations');
+  await page.locator('nav.breadcrumbs .breadcrumb-buttons button').first().click();
   await page.getByRole('tab',{name:'Board',exact:true}).click();
   await expect(page.getByTestId('task-card')).toHaveCount(7);
   const card=page.getByTestId('task-card').filter({has:page.getByText('Container Foundations',{exact:true})});
   await expect(card.getByText('scratch',{exact:true})).toBeVisible();
-  await card.getByText('scratch',{exact:true}).click();
+  await card.getByRole('link',{name:'Open children of Container Foundations',exact:true}).press('Enter');
   await expect(page.getByTestId('task-card')).toHaveCount(4);
   await expect(page.getByTestId('task-card').filter({has:page.getByText('very-base',{exact:true})})).toBeVisible();
-  await page.locator('nav.breadcrumbs button').first().click();
+  await page.locator('nav.breadcrumbs .breadcrumb-buttons button').first().click();
   await page.getByRole('tab',{name:'List',exact:true}).click();
   await expect(page.locator('.list-row')).toHaveCount(count);
   await expect(page.locator('.list-title').filter({hasText:/^webdesign-scanner$/})).toBeVisible();
@@ -136,11 +140,14 @@ const password = 'local-test-password';
 const appBase=process.env.TODO_TEST_BASE_PATH??'/todo';
 const appURL=process.env.TODO_TEST_URL??`http://localhost:8326${appBase}`;
 const appOrigin=new URL(appURL).origin;
+// Starting sign-in makes one identity-provider request and the callback three sequential ones, each bounded by the service's 20 s client timeout, before a page renders.
+const signInStartBound=20000+15000, signInBound=3*20000+15000;
 async function authenticate(page: Page, username: string) {
-  await page.goto(appURL);
-  await page.getByRole('link', { name: 'Sign in with Authentik' }).click();
   const uid = page.locator('input[name="uidField"]');
-  await uid.or(page.getByRole('button',{name:'Sign out',exact:true})).or(page.getByRole('button',{name:'Expand sidebar',exact:true})).first().waitFor({state:'visible'});
+  await openSignIn(page,appURL,uid.or(page.getByRole('button',{name:'Sign out',exact:true})).or(page.getByRole('button',{name:'Expand sidebar',exact:true})).first(),signInStartBound,(attempt:number,problems:string[])=>{
+    const description=`Authentik's flow scripts did not load on attempt ${attempt}: ${problems.join('; ')}`;
+    console.log(description);test.info().annotations.push({type:'sign-in retry',description});
+  });
   if(!await uid.isVisible())return;
   await uid.waitFor({state:'visible'}); await uid.fill(username); await uid.press('Enter');
   const passwordStage = page.locator('ak-stage-password');
@@ -149,7 +156,7 @@ async function authenticate(page: Page, username: string) {
   await pass.press('Enter');
 }
 async function expandSidebar(page:Page){await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));const button=page.getByRole('button',{name:'Expand sidebar',exact:true});if(await button.isVisible())await button.click();await expect(page.getByRole('complementary',{name:'Project sidebar'})).toBeVisible();}
-async function login(page:Page,username='akadmin'){await authenticate(page,username);await expect(page.getByRole('button',{name:'Sign out',exact:true}).or(page.getByRole('button',{name:'Expand sidebar',exact:true})).first()).toBeVisible();await expandSidebar(page);await expect(page.getByRole('combobox',{name:'Project',exact:true})).toBeVisible();}
+async function login(page:Page,username='akadmin'){await authenticate(page,username);await expect(page.getByRole('button',{name:'Sign out',exact:true}).or(page.getByRole('button',{name:'Expand sidebar',exact:true})).first()).toBeVisible({timeout:signInBound});await expandSidebar(page);await expect(page.getByRole('combobox',{name:'Project',exact:true})).toBeVisible();}
 async function project(page:Page){
   const me=await(await page.request.get(`${appBase}/api/me`)).json();
   if(me.user.role!=='admin'){
@@ -194,7 +201,7 @@ async function formattingMode(page:Page){const button=page.getByRole('button',{n
 async function openFilters(page:Page){await expandSidebar(page);const details=page.locator('.filters details');if(await details.getAttribute('open')===null)await details.locator('summary').click();}
 async function openImages(page:Page){await expandSidebar(page);const images=page.locator('details.image-actions');if(await images.getAttribute('open')===null)await images.locator('summary').click();}
 async function saveFormat(page:Page,format:string){await expandSidebar(page);if(['SVG','PNG','HTML'].includes(format))await openImages(page);await page.getByRole('button',{name:`Save ${format==='Markdown'?'MD':format}`,exact:true}).click();}
-async function editTask(page:Page,title:string){const selected=await page.locator('[role=tab][aria-selected=true]').first().textContent();if(selected==='Board'){await page.getByRole('button',{name:title,exact:true}).click();}else{const circle=tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true});if(!await circle.isVisible())await page.getByRole('navigation',{name:'Task path'}).getByRole('button').first().click();await doubleClickCircle(circle,'body');}await expect(page.getByRole('dialog')).toBeVisible();await expect(page.getByLabel('Title',{exact:true})).toHaveValue(title);}
+async function editTask(page:Page,title:string){const selected=await page.locator('[role=tab][aria-selected=true]').first().textContent();if(selected==='Board'){await page.getByRole('button',{name:title,exact:true}).click();}else{const circle=tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true});if(!await circle.isVisible())await page.getByRole('navigation',{name:'Task path'}).getByRole('button').first().click();await doubleClickCircle(circle,'body');}const editor=page.getByRole('dialog',{name:'Edit task',exact:true});await expect(editor).toBeVisible();await expect(editor.getByLabel('Title',{exact:true})).toHaveValue(title);}
 test('F1 F9 deployed Authentik groups grant TODO administration through the single public port',async({page,browser})=>{
   const provider=process.env.TODO_IDENTITY_URL??`${appOrigin}/auth`;
   const headers={Authorization:'Bearer local-test-bootstrap-token'};
@@ -222,7 +229,7 @@ test('F1 F9 deployed Authentik groups grant TODO administration through the sing
 });
 test('F3 selected TODO files open directly and round-trip complete source',async({page})=>{
   await page.setViewportSize({width:1280,height:1200});await login(page);await project(page);
-  const source=await importSource();const expected=source.split('\n').filter(line=>/^ *- [⬜📄⏳🔀✅⏸❌]/u.test(line));expect(expected.length).toBeGreaterThan(0);
+  const source=await importSource();const expected=source.split('\n').filter(line=>/^ *- [⬜📄⏳🔀✅⏸❌]/u.test(line)).map(line=>line.replace(/ \^$/,''));expect(expected.length).toBeGreaterThan(0);
   const applied=await uploadTaskFile(page,source,'Load','TODO.md',true);expect(applied.ok(),await applied.text()).toBe(true);const result=await applied.json();expect(result.imported).toBeGreaterThan(0);
   const id=new URL(page.url()).searchParams.get('project');const before=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();
   expect(before.tasks.filter((task:{archived:boolean})=>!task.archived)).toHaveLength(result.imported);
@@ -239,9 +246,9 @@ test('F3 selected TODO files open directly and round-trip complete source',async
   expect((await uploadTaskFile(page,source)).ok()).toBe(true);await page.reload();await expandSidebar(page);
   const stored=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();expect(stored.tasks.filter((task:{archived:boolean})=>!task.archived)).toHaveLength(result.imported);
   const pending=page.waitForEvent('download');await saveFormat(page,'Markdown');const exported=await readFile((await(await pending).path())!,'utf8');
-  const entries=exported.split('\n').filter(line=>/^ *- [⬜📄⏳🔀✅⏸❌]/u.test(line)).map(line=>line.replace(/ #task-[0-9a-f-]+(?= \^$|$)/,''));
+  const entries=exported.split('\n').filter(line=>/^ *- [⬜📄⏳🔀✅⏸❌]/u.test(line)).map(line=>line.replace(/ #task-[0-9a-f-]+(?= \^$|$)/,'').replace(/ \^$/,''));
   expect(entries).toEqual(expected);expect(exported).toContain(source.slice(0,source.indexOf(expected[0])).trim());
-  for(const chapter of source.matchAll(/^# ([^\s]+) ([^\r\n]+)\r?\n([\s\S]*?)(?=^# |$(?![\s\S]))/gm))if(before.tasks.some((task:{reference:string})=>task.reference===chapter[1]))expect(exported).toContain(chapter[0].trim());
+  for(const chapter of source.matchAll(/^# ([^\r\n]+) \(#([^\s)]+)\)\r?\n([\s\S]*?)(?=^# |$(?![\s\S]))/gm))if(before.tasks.some((task:{reference:string})=>task.reference===chapter[2]))expect(exported).toContain(chapter[0].trim());
   await mkdir('artifacts',{recursive:true});await page.screenshot({path:`artifacts/import-${test.info().project.name}.png`,fullPage:true});
 });
 test('F4 imported task files use the unchanged original renderer and fonts',async({page})=>{
@@ -267,7 +274,7 @@ test('F4 imported task files use the unchanged original renderer and fonts',asyn
   await mkdir('artifacts',{recursive:true});await page.screenshot({path:`artifacts/original-renderer-${test.info().project.name}.png`,fullPage:true});
 });
 test('F1 F3 F8 Load selects document titles, merges existing projects and restricts deletion',async({page,browser})=>{
-  await login(page);await project(page);const original=new URL(page.url()).searchParams.get('project');const title=`Loaded ${test.info().project.name} ${Date.now()}`;const source=`# ${title}\n\n- ⬜M1 First - Original Text #first\n- 📄H2 Keep - Preserve Missing Tasks #keep\n\n# first First\n\n## Details\n\nComplete **Markdown** details.`;
+  await login(page);await project(page);const original=new URL(page.url()).searchParams.get('project');const title=`Loaded ${test.info().project.name} ${Date.now()}`;const source=`# ${title}\n\n- ⬜M1 First - Original Text #first\n- 📄H2 Keep - Preserve Missing Tasks #keep\n\n# First (#first)\n\n## Details\n\nComplete **Markdown** details.`;
   const created=await uploadTaskFile(page,source,'Load','source.json',true);expect(created.ok(),await created.text()).toBe(true);const result=await created.json();expect(result.created).toBe(true);const id=result.project.id;expect(id).not.toBe(original);await expect(page).toHaveTitle(title);
   const merged=await uploadTaskFile(page,`# ${title}\n\n- ⏳H3 Changed - Updated Text #first`,'Load','source.md',true);expect(merged.ok(),await merged.text()).toBe(true);expect((await merged.json()).created).toBe(false);const current=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();expect(current.tasks).toHaveLength(2);expect(current.tasks.find((task:any)=>task.reference==='keep').archived).toBe(false);expect(current.tasks.find((task:any)=>task.reference==='first').title).toBe('Changed');
   const identity=await(await page.request.get(`${appBase}/api/me`)).json();const headers={'X-CSRF-Token':identity.csrf_token,Origin:appOrigin};const stale=await page.request.post(`${appBase}/api/load`,{headers,data:{source,expected_versions:{[id]:current.sequence-1}}});expect(stale.status()).toBe(409);expect(await(await page.request.get(`${appBase}/api/projects/${id}`)).json()).toEqual(current);
@@ -279,7 +286,7 @@ test('F1 F3 F8 Load selects document titles, merges existing projects and restri
   }finally{await context.close();}
   await page.getByRole('button',{name:'Delete project',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true}).click();expect((await page.request.get(`${appBase}/api/projects/${id}`)).ok()).toBe(true);
   const latest=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();expect((await page.request.delete(`${appBase}/api/projects/${id}`,{data:{expected_sequence:latest.sequence}})).status()).toBe(403);
-  await page.getByRole('button',{name:'Delete project',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Delete project',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();expect((await page.request.get(`${appBase}/api/projects/${id}`)).status()).toBe(404);expect((await page.request.get(`${appBase}/api/projects/${id}/history`)).status()).toBe(404);await page.reload();await expect(page.getByRole('combobox',{name:'Project',exact:true})).not.toContainText(title);
+  await page.getByRole('button',{name:'Delete project',exact:true}).click();const deletion=page.waitForResponse(response=>response.request().method()==='DELETE'&&new URL(response.url()).pathname===`${appBase}/api/projects/${id}`);await page.locator('dialog.project-dialog').getByRole('button',{name:'Delete project',exact:true}).click();expect((await deletion).ok()).toBe(true);await expect(page.locator('dialog.project-dialog')).not.toBeVisible();expect((await page.request.get(`${appBase}/api/projects/${id}`)).status()).toBe(404);expect((await page.request.get(`${appBase}/api/projects/${id}/history`)).status()).toBe(404);await expect(page.getByRole('combobox',{name:'Project',exact:true})).not.toContainText(title);await page.reload();await expandSidebar(page);await expect(page.getByRole('combobox',{name:'Project',exact:true})).not.toContainText(title);
 });
 
 test('F8 imported historical owners require known identities and leave selective text restore available',async({page})=>{
@@ -351,12 +358,13 @@ test('F1 role mapping, first-user privileges and project membership boundaries',
 test('F1 administrators create scoped projects for editors, unmapped users and anonymous sockets are denied, and logout revokes access',async({page,browser})=>{
   await login(page,'editor');await expect(page.getByRole('button',{name:'New project',exact:true})).toHaveCount(0);const identity=await(await page.request.get(`${appBase}/api/me`)).json();expect((await page.request.post(`${appBase}/api/projects`,{headers:{'X-CSRF-Token':identity.csrf_token,Origin:appOrigin},data:{name:'Forbidden editor creation'}})).status()).toBe(403);await project(page);await add(page,'Editor task');
   const id=new URL(page.url()).searchParams.get('project');
-  await page.getByRole('tab',{name:'Members',exact:true}).click();await expect(page.getByRole('combobox',{name:'editor',exact:true})).toBeDisabled();
-  const outsider=await browser.newContext();const anonymous=await outsider.newPage();await anonymous.goto(appURL);
+  await page.getByRole('tab',{name:'Members',exact:true}).click();await expect(page.getByRole('combobox',{name:'editor',exact:true})).toBeDisabled();expect((await page.request.get(`${appBase}/api/projects/${id}/members`)).status()).toBe(200);
+  const outsider=await browser.newContext();const anonymous=await outsider.newPage();await anonymous.goto(`${appOrigin}/health`);
   expect((await anonymous.request.get(`${appURL}/api/projects/${id}`)).status()).toBe(401);
-  const opened=await anonymous.evaluate(project=>new Promise<boolean>(resolve=>{const appBase=globalThis.document.querySelector<HTMLMetaElement>('meta[name="app-base"]')?.content??'';const url=new URL(`${appBase}/api/projects/${project}/events`,location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';const socket=new WebSocket(url);socket.onopen=()=>{socket.close();resolve(true);};socket.onerror=()=>resolve(false);}),id);expect(opened).toBe(false);
+  const opened=await anonymous.evaluate(project=>new Promise<boolean>(resolve=>{const url=new URL(project,location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';const socket=new WebSocket(url);socket.onopen=()=>{socket.close();resolve(true);};socket.onerror=()=>resolve(false);}),`${appOrigin}${appBase}/api/projects/${id}/events`);expect(opened).toBe(false);
   await authenticate(anonymous,'unmapped');await expect(anonymous.locator('body')).toContainText('No application role is assigned');await outsider.close();
-  const loggingOut=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`${appBase}/auth/logout`);await page.getByRole('button',{name:'Sign out',exact:true}).click();await expect(page.getByRole('link',{name:'Sign in with Authentik'})).toBeVisible();expect((await loggingOut).ok()).toBe(true);expect((await page.request.get(`${appBase}/api/me`)).status()).toBe(401);
+  const loggingOut=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`${appBase}/auth/logout`);await page.getByRole('button',{name:'Sign out',exact:true}).click();expect((await loggingOut).ok()).toBe(true);expect((await page.request.get(`${appBase}/api/me`)).status()).toBe(401);
+  await page.getByRole('link',{name:'Log out of authentik',exact:true}).click();await expect(page.locator('input[name="uidField"]')).toBeVisible();
 });
 
 test('F1 unmapped sign-in retains recovery controls and provider logout permits another account',async({page})=>{
@@ -369,7 +377,7 @@ test('F1 unmapped sign-in retains recovery controls and provider logout permits 
   const passwordSet=await page.request.post(`${provider}/api/v3/core/users/${user.pk}/set_password/`,{headers,data:{password}});expect(passwordSet.ok()).toBe(true);
   await authenticate(page,name);
   await expect(page.getByRole('alert')).toContainText('No application role is assigned');
-  await expect(page.getByRole('link',{name:'Sign in with Authentik',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Try sign-in again',exact:true})).toBeVisible();
   await expect(page.getByRole('complementary',{name:'Project sidebar'})).toHaveCount(0);
   for(const width of [360,768,1280]){
     await page.setViewportSize({width,height:800});
@@ -418,14 +426,14 @@ test('F1 F2 F5 F7 F8 complete editing, property history and selective text resto
   await editTask(page,'First task');
   const dialog = page.getByRole('dialog');
   const labels = await dialog.locator('label[data-field]').evaluateAll(nodes => nodes.map(n => n.getAttribute('data-field')));
-  expect(labels).toEqual(['Title','Description','Status','Priority','Complexity','Due date','Parent','Identifier','Owners','Sprint','Dependencies','Next week','Archived']);
+  expect(labels).toEqual(['Title','Description','Status','Priority','Complexity','Due date','Parent','Identifier','Owners','Sprint','Dependencies','Archived']);
   await page.getByLabel('Title', { exact: true }).fill('Second title');
   await page.getByRole('textbox',{name:'Description',exact:true}).fill('Second description');
   await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('in_work');
   await page.getByRole('combobox',{name:'Priority',exact:true}).selectOption('H');
   await page.getByLabel('Complexity', { exact: true }).fill('8');
   await page.getByLabel('Due date', { exact: true }).fill('2027-01-31');
-  await page.getByLabel('Next week', { exact: true }).check();
+  await expect(page.getByLabel('Next week', { exact: true })).toHaveCount(0);
   await page.getByRole('button',{name:'Markdown source',exact:true}).click();
   await page.getByLabel('Details Markdown').fill('## Acceptance\n\nA **saved** version.');
   const saving=await page.getByRole('button',{name:'Save task',exact:true}).evaluate(async(button:HTMLButtonElement)=>{const appBase=globalThis.document.querySelector<HTMLMetaElement>('meta[name="app-base"]')?.content??'';button.click();await Promise.resolve();return{disabled:button.disabled,details:document.querySelector<HTMLElement>('.editor-content')?.inert,close:[...document.querySelectorAll<HTMLButtonElement>('.task-editor footer button')].find(button=>button.textContent==='Cancel')?.disabled};});
@@ -469,10 +477,10 @@ test('F1 F2 F5 F7 F8 complete editing, property history and selective text resto
 });
 test('F3 F4 F5 import, circle gestures, context controls, board navigation and exports', async ({ page }) => {
   await login(page); await project(page);
-  const imported=await uploadTaskFile(page,'- ⏳H5 Epic - Parent description #epic ^\n  - ⬜M2 Child - Child description #child\n\n# child Child\n\n## Detail\n\nPersistent text.');expect(imported.ok()).toBe(true);expect((await imported.json()).imported).toBe(2);
+  const imported=await uploadTaskFile(page,'- ⏳H5 Epic - Parent description #epic ^\n  - ⬜M2 Child - Child description #child\n\n# Child (#child)\n\n## Detail\n\nPersistent text.');expect(imported.ok()).toBe(true);expect((await imported.json()).imported).toBe(2);
   const epic=tree(page).getByRole('button',{name:'Bubble Epic',exact:true});await clickCircle(epic);
   await expect(page.locator('.breadcrumb-buttons').getByText('Epic', { exact: true })).toBeVisible();await expect(page.locator('.breadcrumb-buttons').getByText('Child',{exact:true})).toHaveCount(0);
-  await tree(page).getByRole('button',{name:'Bubble Child',exact:true}).hover();await expect(page.getByRole('tooltip')).toContainText('Child description');
+  await tree(page).getByRole('button',{name:'Bubble Child',exact:true}).hover();await expect(page.getByRole('dialog',{name:'Task preview',exact:true})).toContainText('Child description');
   await tree(page).getByRole('button', { name: 'Bubble Child', exact: true }).click({ button: 'right' });
   const assignment=taskResponse(page);
   await page.getByRole('menuitem', { name: 'Assign to me' }).click();
@@ -500,8 +508,8 @@ test('F3 F4 F5 import, circle gestures, context controls, board navigation and e
   await expect(page.getByRole('button', { name:'Child', exact: true })).toHaveCount(0);
   await page.getByLabel('Search tasks').fill('');
   const card = page.getByTestId('task-card').filter({ hasText: 'Child' });
-  await card.dragTo(page.getByTestId('column-done'));
-  await expect(page.getByTestId('column-done').getByText('Child', { exact: true })).toBeVisible();
+  await card.dragTo(page.getByTestId('column-deployed'));
+  await expect(page.getByTestId('column-deployed').getByText('Child', { exact: true })).toBeVisible();
   for (const format of ['Markdown','JSON','SVG','PNG','HTML']) {
 
     const download = page.waitForEvent('download');
@@ -581,7 +589,7 @@ test('F1 F3 F9 API rejects invalid input and exposes a generated contract', asyn
     const bad = await post(`${appBase}/api/projects/${id}/import`, { markdown: '- ⬜H1 20260230 Bad - Date #bad', mode: 'merge', dry_run: true });
     const forbidden = await post(`${appBase}/api/projects`, { name: 'CSRF attempt' }, 'wrong');
     const deep=await post(`${appBase}/api/projects/${id}/import`,{markdown:Array.from({length:65},(_,i)=>`${'  '.repeat(i)}- ⬜M1 Level ${i} - Work #depth-${i}`).join('\n'),mode:'merge',dry_run:true});
-    const heading=await post(`${appBase}/api/projects/${id}/import`,{markdown:'- ⬜M1 Heading - Work #heading\n\n# heading Heading\n\nFirst-level heading\n===',mode:'merge',dry_run:true});
+    const heading=await post(`${appBase}/api/projects/${id}/import`,{markdown:'- ⬜M1 Heading - Work #heading\n\n# Heading (#heading)\n\nFirst-level heading\n===',mode:'merge',dry_run:true});
     const spec = await (await fetch(`${appBase}/api/openapi.json`)).json();
     return { bad: bad.status, forbidden: forbidden.status, deep:deep.status,heading:heading.status,spec };
   });
@@ -626,9 +634,17 @@ test('F3 F8 F10 F11 sprint planning, dependencies and JSON history round trip', 
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Complete the dependencies');
   await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('planned');
   await page.getByRole('button', { name:'Save task', exact:true }).click();
+  // A dropped prerequisite still blocks the start, so the card says so.
+  const dependentCard=page.getByTestId('task-card').filter({hasText:'Dependent'});
+  await expect(dependentCard).toContainText('Blocked');
   await editTask(page,'Prerequisite');
-  await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('done');
+  await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('dropped');
   await page.getByRole('button', { name:'Save task', exact:true }).click();
+  await expect(dependentCard).toContainText('Blocked');
+  await editTask(page,'Prerequisite');
+  await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('deployed');
+  await page.getByRole('button', { name:'Save task', exact:true }).click();
+  await expect(dependentCard).not.toContainText('Blocked');
   await editTask(page,'Dependent');
   await page.getByRole('combobox',{name:'Status',exact:true}).selectOption('in_work');
   await page.getByRole('button', { name:'Save task', exact:true }).click();
@@ -678,7 +694,7 @@ test('F1 F6 F10 project switches load separate membership, sprint drafts and rev
 });
 
 test('F5 F10 date filters and sprint defaults use the local day across UTC midnight',async({browser})=>{
-  const local=await browser.newContext({timezoneId:'Europe/Zurich'});const page=await local.newPage();await login(page);await page.clock.install({time:new Date('2026-10-23T22:30:00Z')});await project(page);await add(page,'Calendar warning task');await editTask(page,'Calendar warning task');await page.getByLabel('Complexity',{exact:true}).fill('0');await page.getByLabel('Due date',{exact:true}).fill('2026-10-31');await page.getByRole('button',{name:'Save task',exact:true}).click();await expect(tree(page).getByRole('button',{name:'Bubble Calendar warning task',exact:true})).toHaveAttribute('fill','#F9D6D4');await page.clock.setSystemTime(new Date('2026-10-31T23:30:00Z'));await add(page,'Local date task');
+  const local=await browser.newContext({timezoneId:'Europe/Zurich'});const page=await local.newPage();await login(page);await page.clock.install({time:new Date('2026-10-23T22:30:00Z')});await project(page);await add(page,'Calendar date task');await editTask(page,'Calendar date task');await page.getByLabel('Complexity',{exact:true}).fill('0');await page.getByLabel('Due date',{exact:true}).fill('2026-10-31');await page.getByRole('button',{name:'Save task',exact:true}).click();await expect(tree(page).getByRole('button',{name:'Bubble Calendar date task',exact:true})).toHaveAttribute('fill','#ffffff');await page.clock.setSystemTime(new Date('2026-10-31T23:30:00Z'));await add(page,'Local date task');
   await editTask(page,'Local date task');await page.getByLabel('Due date',{exact:true}).fill('2026-11-01');await page.getByRole('button',{name:'Save task',exact:true}).click();await openFilters(page);await page.getByLabel('Due filter').selectOption('overdue');await expect(tree(page).getByRole('button',{name:'Bubble Local date task',exact:true})).toBeVisible();
   await page.getByRole('tab',{name:'Sprints',exact:true}).click();await expect(page.getByLabel('Sprint start')).toHaveValue('2026-11-01');await expect(page.getByLabel('Sprint end')).toHaveValue('2026-11-15');await local.close();
 });
@@ -705,8 +721,8 @@ test('F4 F5 context properties, filters and archive restoration share persisted 
   await bubble.click({button:'right'});await page.getByRole('menu').getByRole('combobox',{name:'Priority',exact:true}).selectOption('H');
   await expect(bubble).toHaveAttribute('data-priority','H');
   await bubble.click({button:'right'});await page.getByRole('menu').getByLabel('Due date',{exact:true}).fill('2026-10-01');
-  await expect(bubble).toHaveAttribute('fill','#7A1010');
-  await bubble.hover();await expect(page.getByRole('tooltip')).toContainText('2026-10-01');
+  await expect(bubble).toHaveAttribute('fill','#cfc9cb');
+  const previewDate=await page.evaluate(()=>new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date('2026-10-01T12:00:00')));await bubble.hover();await expect(page.getByRole('dialog',{name:'Task preview',exact:true})).toContainText(previewDate);
   await bubble.click({button:'right'});await page.getByRole('menuitem',{name:'Assign to me',exact:true}).click();
   await bubble.click({button:'right'});await page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true}).click();await openFilters(page);await page.getByRole('combobox',{name:'Owner',exact:true}).selectOption({label:'reader'});await expect(bubble).toBeVisible();await bubble.click({button:'right'});await expect(page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true})).toBeChecked();await page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true}).click();await expect(bubble).toHaveCount(0);
   await openFilters(page);await page.getByRole('combobox',{name:'Owner',exact:true}).selectOption({label:'akadmin'});
@@ -800,8 +816,8 @@ test('F2 F3 F7 parent and identifier controls persist moves and reject duplicate
   await add(page,'Parent container');await add(page,'Other root');
   const projectID=new URL(page.url()).searchParams.get('project')!;
   await page.getByRole('button',{name:'Add task',exact:true}).click();
-  await expect(page.getByRole('dialog').locator('label[data-field]')).toHaveCount(13);const fields=await page.getByRole('dialog').locator('label[data-field]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-field')));
-  expect(fields).toEqual(['Title','Description','Status','Priority','Complexity','Due date','Parent','Identifier','Owners','Sprint','Dependencies','Next week','Archived']);
+  await expect(page.getByRole('dialog').locator('label[data-field]')).toHaveCount(12);const fields=await page.getByRole('dialog').locator('label[data-field]').evaluateAll(nodes=>nodes.map(node=>node.getAttribute('data-field')));
+  expect(fields).toEqual(['Title','Description','Status','Priority','Complexity','Due date','Parent','Identifier','Owners','Sprint','Dependencies','Archived']);
   await expect(page.getByRole('textbox',{name:'Identifier',exact:true})).not.toHaveValue('');
   await page.getByRole('textbox',{name:'Title',exact:true}).fill('Moved task');
   await page.getByRole('textbox',{name:'Description',exact:true}).fill('Persist every selected property');
@@ -812,11 +828,11 @@ test('F2 F3 F7 parent and identifier controls persist moves and reject duplicate
   await page.getByRole('combobox',{name:'Priority',exact:true}).selectOption('');
   await page.getByRole('spinbutton',{name:'Complexity',exact:true}).fill('0');
   await page.getByLabel('Due date',{exact:true}).fill('2030-02-01');
-  await page.getByRole('checkbox',{name:'Next week',exact:true}).check();
+  await expect(page.getByRole('checkbox',{name:'Next week',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Save task',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
   const initial=await(await page.request.get(`${appBase}/api/projects/${projectID}`)).json();
   const parent=initial.tasks.find((task:{title:string})=>task.title==='Parent container');const child=initial.tasks.find((task:{title:string})=>task.title==='Moved task');
-  expect(child).toMatchObject({parent_id:parent.id,reference:'controlled-reference',priority:'',complexity:0,due_date:'2030-02-01',next_week:true});
+  expect(child).toMatchObject({parent_id:parent.id,reference:'controlled-reference',priority:'',complexity:0,due_date:'2030-02-01',next_week:false});
   await page.getByTestId('task-card').filter({has:page.getByRole('button',{name:'Parent container',exact:true})}).getByRole('link',{name:'Open children of Parent container',exact:true}).click();
   await expect(page.getByRole('button',{name:'Moved task',exact:true})).toBeVisible();
   await expandSidebar(page);await expect(page.getByRole('button',{name:'Edit current task',exact:true})).toHaveCount(0);
@@ -835,7 +851,7 @@ test('F2 F3 F7 parent and identifier controls persist moves and reject duplicate
   await page.getByRole('combobox',{name:'Parent',exact:true}).selectOption('');
   await page.getByRole('combobox',{name:'Priority',exact:true}).selectOption('L');
   await page.getByRole('spinbutton',{name:'Complexity',exact:true}).fill('9');
-  await page.getByLabel('Due date',{exact:true}).fill('');await page.getByRole('checkbox',{name:'Next week',exact:true}).uncheck();
+  await page.getByRole('button',{name:'Clear due date',exact:true}).click();
   await page.getByRole('button',{name:'Save task',exact:true}).click();await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.reload();await page.getByRole('tab',{name:'Board',exact:true}).click();
   await editTask(page,'Moved task');
@@ -843,7 +859,7 @@ test('F2 F3 F7 parent and identifier controls persist moves and reject duplicate
   await expect(page.getByRole('combobox',{name:'Parent',exact:true})).toHaveValue('');
   await expect(page.getByRole('combobox',{name:'Priority',exact:true})).toHaveValue('L');
   await expect(page.getByRole('spinbutton',{name:'Complexity',exact:true})).toHaveValue('9');
-  await expect(page.getByLabel('Due date',{exact:true})).toHaveValue('');await expect(page.getByRole('checkbox',{name:'Next week',exact:true})).not.toBeChecked();
+  await expect(page.getByLabel('Due date',{exact:true})).toHaveValue('');await expect(page.getByRole('checkbox',{name:'Next week',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   const final=await(await page.request.get(`${appBase}/api/projects/${projectID}`)).json();
   expect(final.tasks.find((task:{id:string})=>task.id===child.id)).toMatchObject({parent_id:null,reference:'controlled-reference',priority:'L',complexity:9,due_date:null,next_week:false});
@@ -897,7 +913,7 @@ test('F4 F5 F7 narrow screens retain every view without horizontal scrolling',as
   test.setTimeout(180000);await page.setViewportSize({width:390,height:844});await login(page);await project(page);
   const long='UnbrokenIdentifier'.repeat(8);const title=`Mobile Task ${long}`;
   const details=`## Mobile Details\n\n${long}\n\n| First | Second | Third | Fourth | Fifth | Sixth |\n| --- | --- | --- | --- | --- | --- |\n| ${long} | Two | Three | Four | Five | Six |\n\n\`\`\`text\n${long.repeat(2)}\n\`\`\``;
-  const source=`# Mobile Project ${long}\n\n- ⏳M3 Parent - Keep Mobile Tasks Together #mobile-parent\n${['⬜','📄','⏳','🔀','✅','⏸','❌'].map((icon,index)=>`  - ${icon}M1 ${index?`Task ${index}`:title} - ${long} #mobile-${index}`).join('\n')}\n\n# mobile-0 ${title}\n\n${details}`;
+  const source=`# Mobile Project ${long}\n\n- ⏳M3 Parent - Keep Mobile Tasks Together #mobile-parent\n${['⬜','📄','⏳','🔀','✅','⏸','❌'].map((icon,index)=>`  - ${icon}M1 ${index?`Task ${index}`:title} - ${long} #mobile-${index}`).join('\n')}\n\n# ${title} (#mobile-0)\n\n${details}`;
   await seedTasks(page,source);
   async function noPan(){
     const measure=(root:HTMLElement)=>[...(root.shadowRoot??root.ownerDocument).querySelectorAll<HTMLElement>('*')].filter(element=>{
@@ -912,7 +928,7 @@ test('F4 F5 F7 narrow screens retain every view without horizontal scrolling',as
     await page.setViewportSize({width,height:width===667?375:844});await tab('Bubbles');
     const legend=tree(page).locator('details.tree-legend');await expect(legend).not.toHaveAttribute('open');
     const chart=await tree(page).locator('#chart').boundingBox();const frame=await page.locator('.task-tree-host').boundingBox();expect(chart!.width).toBeGreaterThan(frame!.width-20);expect(chart!.y-frame!.y).toBeLessThan(20);await noPan();
-    await legend.getByText('Legend',{exact:true}).click();await expect(tree(page).locator('#status')).toBeVisible();await noPan();await legend.getByText('Legend',{exact:true}).click();
+    await page.keyboard.press('Escape');await legend.getByText('Legend',{exact:true}).click();await expect(tree(page).locator('#status')).toBeVisible();await noPan();await legend.getByText('Legend',{exact:true}).click();
     await tree(page).getByRole('button',{name:'Bubble Parent',exact:true}).press('Enter');await expect(page.locator('.task-tree-host')).toHaveAttribute('data-host-reference','mobile-parent');await circlePoint(tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true}));await tree(page).locator('main').click({position:{x:1,y:1}});await expect(page.getByRole('combobox',{name:'Task level',exact:true})).toHaveValue('');
     await tab('Board');await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await expect(page.getByTestId('task-card')).toHaveCount(7);
     const columns=await page.locator('.board-column').evaluateAll(elements=>elements.map(element=>{const box=element.getBoundingClientRect();return{x:box.x,width:box.width,top:box.top,bottom:box.bottom};}));
@@ -943,7 +959,7 @@ test('F1 F4 F5 F8 compact workspace, sidebar and recorded project title changes'
   const before=(await diagram.boundingBox())!;await page.getByRole('button',{name:'Collapse sidebar',exact:true}).click();
   await expect(page.getByRole('complementary',{name:'Project sidebar'})).not.toBeVisible();expect((await diagram.boundingBox())!.width).toBeGreaterThan(before.width);
   await page.getByRole('button',{name:'Expand sidebar',exact:true}).click();await expect(page.getByLabel('Search tasks')).toBeVisible();
-  await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('Project name').fill('Renamed Workspace');
+  await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.locator('dialog.project-dialog');await dialog.getByLabel('Project name').fill('Renamed Workspace');
   expect(await dialog.locator('footer button').allTextContents()).toEqual(['Save project','Cancel']);await dialog.getByRole('button',{name:'Save project',exact:true}).click();await expect(dialog).not.toBeVisible();
   const id=new URL(page.url()).searchParams.get('project');const stored=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();expect(stored.name).toBe('Renamed Workspace');expect(stored.preamble).toContain('# Renamed Workspace');
   await expect(page.getByRole('navigation',{name:'Task path'}).getByRole('button').first()).toHaveText('Renamed Workspace');
@@ -996,7 +1012,7 @@ test('F1 F3 F8 project name equals the document title across imports and saved f
   await expect(selected).toHaveText('Imported Document');await expect(path).toHaveText('Imported Document');await expect(page).toHaveTitle('Imported Document');
   const observer=await context.newPage();try{
     await observer.goto(page.url());await expect(observer.locator('.project-picker option:checked')).toHaveText('Imported Document');
-    await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.getByRole('dialog');await expect(dialog.getByLabel('Project name')).toHaveValue('Imported Document');await dialog.getByLabel('Project name').fill('Renamed Document');await dialog.getByRole('button',{name:'Save project',exact:true}).click();await expect(dialog).not.toBeVisible();
+    await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Rename project',exact:true});await expect(dialog.getByLabel('Project name')).toHaveValue('Imported Document');await dialog.getByLabel('Project name').fill('Renamed Document');await dialog.getByRole('button',{name:'Save project',exact:true}).click();await expect(dialog).not.toBeVisible();
     await expect(observer.locator('.project-picker option:checked')).toHaveText('Renamed Document');await expect(observer).toHaveTitle('Renamed Document');
     const saved=await(await page.request.get(`${appBase}/api/projects/${id}/export?format=json`)).json();expect(saved.name).toBe('Renamed Document');expect(saved.state.preamble).toContain('# Renamed Document');expect(saved.state.preamble).toContain('| Purpose | Preserve metadata |');
     saved.name='Obsolete Alias';saved.state.preamble=saved.state.preamble.replace('# Renamed Document','# JSON Document');
@@ -1012,7 +1028,7 @@ test('F1 F3 F8 project name equals the document title across imports and saved f
 });
 test('F1 F8 project title editing validates input, retains conflicts and enforces reader access',async({page,browser})=>{
   await login(page);await project(page);const id=new URL(page.url()).searchParams.get('project');const initial=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();const history=await(await page.request.get(`${appBase}/api/projects/${id}/history`)).json();
-  await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.getByRole('dialog');const name=dialog.getByLabel('Project name');await name.fill('');await dialog.getByRole('button',{name:'Save project',exact:true}).click();expect(await name.evaluate(element=>(element as HTMLInputElement).checkValidity())).toBe(false);
+  await page.getByRole('button',{name:'Rename project',exact:true}).click();const dialog=page.getByRole('dialog',{name:'Rename project',exact:true});const name=dialog.getByLabel('Project name');await name.fill('');await dialog.getByRole('button',{name:'Save project',exact:true}).click();expect(await name.evaluate(element=>(element as HTMLInputElement).checkValidity())).toBe(false);
   await name.fill('x'.repeat(256));await dialog.getByRole('button',{name:'Save project',exact:true}).click();await expect(dialog.getByRole('alert')).toContainText('255 bytes');expect(await(await page.request.get(`${appBase}/api/projects/${id}`)).json()).toEqual(initial);expect(await(await page.request.get(`${appBase}/api/projects/${id}/history`)).json()).toEqual(history);
   await name.fill('Validated Workspace');await dialog.getByRole('button',{name:'Save project',exact:true}).click();await expect(dialog).not.toBeVisible();const first=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();expect(first.name).toBe('Validated Workspace');
   await page.getByRole('button',{name:'Rename project',exact:true}).click();await name.fill('Retained local title');await name.focus();await name.evaluate(element=>(element as HTMLInputElement).setSelectionRange(2,8));
@@ -1036,19 +1052,23 @@ test('F3 F8 direct file opening, merging, detected formats and complete import h
   const merged=await(await page.request.get(`${appBase}/api/projects/${id}/history`)).json();expect(merged.some((event:any)=>event.task_id===first.id&&event.after?.archived===true)).toBe(false);expect(merged.some((event:any)=>event.after?.reference==='final')).toBe(true);
 });
 test('F1 F6 logout, revocation, invalid cookies and expiry remove every open draft and project view',async({page,context})=>{
-  async function cleared(target:Page){await expect(target.getByRole('link',{name:'Sign in with Authentik'})).toBeVisible();await expect(target.getByRole('dialog')).toHaveCount(0);await expect(target.locator('.task-tree-host')).toHaveCount(0);await expect(target.locator('body')).not.toContainText('Private draft text');await expect(target.locator('.project-picker')).toHaveCount(0);await expect(target.locator('.context-menu')).toHaveCount(0);await expect(target).toHaveTitle('Tasks');}
-  await login(page);await project(page);await add(page,'Private session task');const address=page.url();const other=await context.newPage();await other.goto(address);await editTask(other,'Private session task');await other.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');
+  // Hold only the outgoing navigation: inspect the cleared app before valid provider SSO can sign in again.
+  const navigation=(url:URL)=>url.origin===appOrigin&&[`${appBase}/auth/login`,`${appBase}/auth/provider-logout`].includes(url.pathname);
+  async function hold(){await context.route(navigation,route=>route.fulfill({contentType:'text/html',body:'<title>Session ended</title><p>Session ended</p>'}));}
+  async function resume(){await context.unroute(navigation);}
+  async function cleared(target:Page){await expect(target.locator('body')).toContainText('Session ended');await expect(target.getByRole('dialog')).toHaveCount(0);await expect(target.locator('.task-tree-host')).toHaveCount(0);await expect(target.locator('body')).not.toContainText('Private draft text');await expect(target.locator('.project-picker')).toHaveCount(0);await expect(target.locator('.context-menu')).toHaveCount(0);}
+  await login(page);await project(page);await add(page,'Private session task');const address=page.url();const other=await context.newPage();await other.goto(address);await editTask(other,'Private session task');await other.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');await hold();
   const loggingOut=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`${appBase}/auth/logout`);await page.getByRole('button',{name:'Sign out',exact:true}).click();await cleared(page);await cleared(other);expect((await loggingOut).ok()).toBe(true);expect((await page.request.get(`${appBase}/api/me`)).status()).toBe(401);
-  await login(page);await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const me=await(await page.request.get(`${appBase}/api/me`)).json();expect(me.session_expires_at).toBeGreaterThan(me.server_time);
+  await resume();await login(page);await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const me=await(await page.request.get(`${appBase}/api/me`)).json();expect(me.session_expires_at).toBeGreaterThan(me.server_time);await hold();
   const revoked=await page.request.post(`${appBase}/auth/logout`,{headers:{'X-CSRF-Token':me.csrf_token,Origin:appOrigin},data:{}});expect(revoked.ok()).toBe(true);await cleared(page);
-  await login(page);await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const cookies=await context.cookies();const session=cookies.find(cookie=>cookie.name==='todo_session')!;await context.addCookies([{...session,value:'invalid-session-token'}]);await page.evaluate(async()=>{const appBase=globalThis.document.querySelector<HTMLMetaElement>('meta[name="app-base"]')?.content??'';await fetch(`${appBase}/api/me`).then(response=>{if(response.status===401)window.dispatchEvent(new Event('focus'));});});await cleared(page);
-  await login(page);await page.clock.install();await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const expiry=await(await page.request.get(`${appBase}/api/me`)).json();await page.clock.fastForward(expiry.session_expires_at-expiry.server_time+1000);await cleared(page);await other.close();
+  await resume();await login(page);await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const cookies=await context.cookies();const session=cookies.find(cookie=>cookie.name==='todo_session')!;await hold();await context.addCookies([{...session,value:'invalid-session-token'}]);await page.evaluate(async()=>{const appBase=globalThis.document.querySelector<HTMLMetaElement>('meta[name="app-base"]')?.content??'';await fetch(`${appBase}/api/me`).then(response=>{if(response.status===401)window.dispatchEvent(new Event('focus'));});});await cleared(page);
+  await resume();await login(page);await page.clock.install();await page.goto(address);await editTask(page,'Private session task');await page.getByRole('textbox',{name:'Description',exact:true}).fill('Private draft text');const expiry=await(await page.request.get(`${appBase}/api/me`)).json();await hold();await page.clock.fastForward(expiry.session_expires_at-expiry.server_time+1000);await cleared(page);await resume();await other.close();
 });
 
 test('F4 a single formatted hover popup follows the cursor inside the drawing',async({page})=>{
   await page.setViewportSize({width:1440,height:900});await login(page);await project(page);await seedTasks(page,'# Hover Card\n\n- ⏳H4 20301231 Hover Task - Complete task description #hover ^');
-  const circle=tree(page).getByRole('button',{name:'Bubble Hover Task',exact:true});const point=await circlePoint(circle);await page.mouse.move(point.x,point.y);const tooltip=tree(page).getByRole('tooltip');await expect(tooltip).toBeVisible();await expect(tooltip.locator('strong')).toHaveText('Hover Task');await expect(tooltip.locator('p')).toHaveText('Complete task description');await expect(tooltip.locator('dt')).toContainText(['Status','Priority','Complexity','Due date','Planning']);await expect(tooltip.locator('dd')).toContainText(['in work','H','4','2030-12-31']);await expect(tree(page).locator('circle title')).toHaveCount(0);await expect(tooltip).not.toContainText('#hover');
-  const popup=(await tooltip.boundingBox())!;const chart=(await tree(page).locator('#chart').boundingBox())!;expect(popup.x).toBeGreaterThanOrEqual(chart.x);expect(popup.y).toBeGreaterThanOrEqual(chart.y);expect(popup.x+popup.width).toBeLessThanOrEqual(chart.x+chart.width);expect(popup.y+popup.height).toBeLessThanOrEqual(chart.y+chart.height);await expect(page.getByRole('tooltip')).toHaveCount(1);
+  const circle=tree(page).getByRole('button',{name:'Bubble Hover Task',exact:true});const point=await circlePoint(circle);await page.mouse.move(point.x,point.y);const tooltip=page.getByRole('dialog',{name:'Task preview',exact:true});await expect(tooltip).toBeVisible();await expect(tooltip.getByRole('heading',{name:'Hover Task',exact:true})).toBeVisible();await expect(tooltip.locator('p')).toHaveText('Complete task description');await expect(tooltip.locator('footer')).toContainText('Status In Work');await expect(tooltip.locator('footer')).toContainText('Priority High');await expect(tooltip.locator('footer')).toContainText('Complexity 4');await expect(tooltip.locator('time')).toHaveAttribute('datetime','2030-12-31');await expect(tree(page).locator('circle title')).toHaveCount(0);await expect(tooltip).not.toContainText('#hover');
+  const popup=(await tooltip.boundingBox())!;expect(popup.x).toBeGreaterThanOrEqual(0);expect(popup.y).toBeGreaterThanOrEqual(0);expect(popup.x+popup.width).toBeLessThanOrEqual(1440);expect(popup.y+popup.height).toBeLessThanOrEqual(900);await expect(page.getByRole('dialog',{name:'Task preview',exact:true})).toHaveCount(1);
   const id=new URL(page.url()).searchParams.get('project');const state=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();const task=state.tasks.find((item:any)=>item.reference==='hover');const me=await(await page.request.get(`${appBase}/api/me`)).json();
   const changed=await page.request.post(`${appBase}/api/projects/${id}/tasks/${task.id}`,{headers:{'X-CSRF-Token':me.csrf_token,Origin:appOrigin},data:{task:{...task,description:'Updated while the pointer stays still'},expected_version:task.version}});expect(changed.ok()).toBe(true);await expect(tooltip.locator('p')).toHaveText('Updated while the pointer stays still');await expect(tooltip).toBeVisible();
   await page.mouse.move(0,0);await expect(tooltip).toBeHidden();
@@ -1094,7 +1114,7 @@ test('F6 live updates retain the current element, viewport, editor and text sele
   await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();const retainedSource=dialog.getByLabel('Details Markdown');await expect(retainedSource).toBeVisible();expect((await retainedSource.inputValue()).match(/Retained formatted line \d+/g)).toEqual(Array.from({length:60},(_,index)=>`Retained formatted line ${index}`));await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await expect(rich).toHaveText(richBefore.text!);
   await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await page.getByRole('button',{name:'Discard changes',exact:true}).click();await page.getByRole('tab',{name:'Board',exact:true}).click();
   let row=remoteOther;for(let index=0;index<15;index++){const response=await second.request.post(`${appBase}/api/projects/${id}/tasks`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{task:{...remoteOther,id:crypto.randomUUID(),reference:`row-${index}`,title:`Row ${index}`,version:0},expected_version:0}});expect(response.ok()).toBe(true);row=await response.json();}
-  for(const status of ['planned','in_work','merged','done','waiting','dropped']){const response=await second.request.post(`${appBase}/api/projects/${id}/tasks`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{task:{...remoteOther,id:crypto.randomUUID(),reference:`column-${status}`,title:`Column ${status}`,status,version:0},expected_version:0}});expect(response.ok()).toBe(true);await expect(page.getByTestId(`column-${status}`).getByTestId('task-card')).toHaveCount(1);}
+  for(const status of ['planned','in_work','merged','staged','deployed','waiting','dropped']){const response=await second.request.post(`${appBase}/api/projects/${id}/tasks`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{task:{...remoteOther,id:crypto.randomUUID(),reference:`column-${status}`,title:`Column ${status}`,status,version:0},expected_version:0}});expect(response.ok()).toBe(true);await expect(page.getByTestId(`column-${status}`).getByTestId('task-card')).toHaveCount(1);}
   const lastCard=page.getByTestId('task-card').filter({hasText:'Row 14'});await expect(lastCard).toHaveCount(1);const board=page.locator('.board');const column=page.getByTestId('column-open');await board.evaluate(element=>element.scrollLeft=80);await column.evaluate(element=>element.scrollTop=150);await page.getByLabel('Search tasks').focus();
   const boardBefore=await page.evaluate(()=>({horizontal:document.querySelector('.board')!.scrollLeft,vertical:document.querySelector('[data-testid="column-open"]')!.scrollTop,active:(document.activeElement as HTMLInputElement).type,cursor:(document.activeElement as HTMLInputElement).selectionStart,body:window.scrollY}));expect(boardBefore.horizontal).toBeGreaterThan(0);expect(boardBefore.vertical).toBeGreaterThan(0);
   const rowUpdate=await second.request.post(`${appBase}/api/projects/${id}/tasks/${row.id}`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{task:{...row,description:'Changed offscreen row'},expected_version:row.version}});expect(rowUpdate.ok()).toBe(true);row=await rowUpdate.json();await expect(lastCard.locator('p').first()).toHaveText('Changed offscreen row');
@@ -1133,7 +1153,7 @@ test('F7 viewport editor, persistent formatting toolbar and primary actions firs
   const preferences=await page.addStyleTag({content:'html { font-size:125%; } :root { --palette-blue:rgb(116, 56, 186); }'});
   await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await dialog.getByLabel('Details Markdown').fill('## Section\n\nParagraph\n\n### Subsection\n\nMore text');await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();
   const type=await dialog.evaluate(element=>{const style=(selector:string)=>getComputedStyle(element.querySelector(selector)!);return{root:parseFloat(getComputedStyle(document.documentElement).fontSize),field:parseFloat(style('input').fontSize),paragraph:parseFloat(style('.ProseMirror p').fontSize),heading:parseFloat(style('.ProseMirror h2').fontSize),subheading:parseFloat(style('.ProseMirror h3').fontSize),before:parseFloat(style('.ProseMirror h2').marginBlockStart),after:parseFloat(style('.ProseMirror h2').marginBlockEnd),line:parseFloat(style('.ProseMirror p').lineHeight),accent:style('button.primary').backgroundColor};});
-  expect(type.root).toBeCloseTo(rootFont*1.25);expect(type.field).toBe(type.root);expect(type.paragraph).toBe(type.root);expect(type.subheading).toBe(type.root);expect(type.heading).toBeCloseTo(type.root*1.2);expect(type.before).toBeCloseTo(type.line*3);expect(type.after).toBeCloseTo(type.line/2);expect(type.accent).toBe('rgb(116, 56, 186)');
+  expect(type.root).toBeCloseTo(rootFont*1.25);expect(type.field).toBe(type.root);expect(type.paragraph).toBe(type.root);expect(type.subheading).toBe(type.root);expect(type.heading).toBeCloseTo(type.root*1.2);expect(type.before).toBe(0);expect(type.after).toBeCloseTo(type.line/2);expect(type.accent).toBe('rgb(116, 56, 186)');
   await page.setViewportSize({width:3840,height:1200});expect(await dialog.locator('input').first().evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBe(type.field);expect(await dialog.locator('.ProseMirror p').first().evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBe(type.paragraph);await preferences.evaluate(element=>element.remove());await page.setViewportSize({width:1440,height:900});
   const editor=dialog.locator('.milkdown .ProseMirror');await editor.fill('Toolbar text');await editor.press('ControlOrMeta+A');await dialog.getByRole('button',{name:'Bold',exact:true}).press('Enter');await expect(editor.locator('strong')).toHaveText('Toolbar text');
   await dialog.getByRole('button',{name:'Undo',exact:true}).click();await expect(editor.locator('strong')).toHaveCount(0);await dialog.getByRole('button',{name:'Redo',exact:true}).click();await expect(editor.locator('strong')).toHaveText('Toolbar text');
@@ -1171,11 +1191,11 @@ test('F4 direct original renderer survives repeated view and task switches witho
   }
 });
 
-test('F4 opened parents retain overdue and status fills through navigation and live updates',async({page})=>{
+test('F4 opened parents retain configured status fills regardless of due dates through navigation and live updates',async({page})=>{
   await login(page);await project(page);await seedTasks(page,'# Parent Colours\n\n- ⏳H3 20200101 Overdue Parent - Preserve the Overdue Fill #overdue\n  - ⬜M1 Child - Child Work #child\n- ⏳M3 Active Parent - Preserve the Status Fill #active\n  - ⬜L1 Other Child - Other Work #other-child');
   const id=new URL(page.url()).searchParams.get('project');
   for(const [reference,title,childTitle]of [['overdue','Overdue Parent','Child'],['active','Active Parent','Other Child']]){
-    const circle=tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true});const fill=await circle.getAttribute('fill');expect(fill).not.toBe('none');
+    const circle=tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true});const fill=await circle.getAttribute('fill');expect(fill).toBe('#cfe7c7');
     await circle.press('Enter');await expect(tree(page)).toHaveAttribute('data-host-reference',reference);await expect(circle).toBeVisible();await expect(circle).toHaveAttribute('fill',fill!);await expect(tree(page).getByRole('button',{name:`Bubble ${childTitle}`,exact:true})).toBeVisible();
     expect(await circle.evaluate(element=>getComputedStyle(element).pointerEvents)).toBe('none');
     const snapshot=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();const child=snapshot.tasks.find((task:{title:string})=>task.title===childTitle);const me=await(await page.request.get(`${appBase}/api/me`)).json();
@@ -1189,7 +1209,7 @@ test('F4 opened parents retain overdue and status fills through navigation and l
 test('F5 cards edit on one click, show child titles and navigate on double-click or child-list click',async({page})=>{
   await login(page);await project(page);await seedTasks(page,'# Card Gestures\n\n- ⏳3 Parent - Parent Work #parent\n  - ⬜H2 First Child - First Work #first-child\n  - 📄L1 Second Child - Second Work #second-child\n- ⬜M1 Other - Other Work #other');
   await page.getByRole('tab',{name:'Board',exact:true}).click();const parent=page.getByTestId('task-card').filter({has:page.locator('.card-title').filter({hasText:/^Parent$/})});
-  await expect(parent.locator('.card-children li')).toHaveText(['First Child','Second Child']);await expect(parent.getByRole('button')).toHaveText(['Parent']);
+  await expect(parent.locator('.card-children li')).toHaveText(['First Child','Second Child']);await expect(parent.getByRole('button',{name:'Parent',exact:true})).toBeVisible();await expect(parent.getByRole('button',{name:/^Edit /})).toHaveCount(0);
   await parent.locator('p').first().click();await expect(page.getByRole('dialog').getByLabel('Title',{exact:true})).toHaveValue('Parent');await page.getByRole('button',{name:'Cancel',exact:true}).click();
   await parent.locator('.card-title').dblclick();await expect(page.getByTestId('task-card')).toHaveCount(2);await expect(page.getByRole('dialog')).not.toBeVisible();await expect(page.locator('.card-title')).toHaveText(['First Child','Second Child']);
   await page.locator('nav.breadcrumbs .breadcrumb-buttons button').first().click();await parent.getByRole('link',{name:'Open children of Parent',exact:true}).click();await expect(page.locator('.card-title')).toHaveText(['First Child','Second Child']);await expect(page.getByRole('dialog')).not.toBeVisible();
@@ -1202,7 +1222,7 @@ test('F5 empty columns retain half width and status drops preserve priority colo
   await page.getByRole('tab',{name:'Board',exact:true}).click();const occupied=page.getByTestId('column-in_work');const empty=page.getByTestId('column-merged');
   const widths=await page.locator('.board-column').evaluateAll(elements=>elements.map(element=>({empty:element.getAttribute('data-empty')==='true',width:element.getBoundingClientRect().width})));const full=widths.find(column=>!column.empty)!.width;for(const column of widths.filter(column=>column.empty))expect(Math.abs(column.width*2-full)).toBeLessThan(1);
   const shared=page.getByTestId('task-card').filter({has:page.getByRole('button',{name:'Shared Work',exact:true})});const priority=page.getByTestId('task-card').filter({has:page.getByRole('button',{name:'Priority Work',exact:true})});
-  const grey=await shared.evaluate(element=>getComputedStyle(element).borderInlineStartColor);const blue=await priority.evaluate(element=>getComputedStyle(element).borderInlineStartColor);expect(blue).not.toBe(grey);
+  const grey=await shared.evaluate(element=>getComputedStyle(element).borderInlineStartColor);const blue=await priority.evaluate(element=>getComputedStyle(element).borderInlineStartColor);expect(blue).toBe(grey);expect(await priority.evaluate(element=>parseFloat(getComputedStyle(element).borderInlineStartWidth))).toBeGreaterThan(await shared.evaluate(element=>parseFloat(getComputedStyle(element).borderInlineStartWidth)));
   for(const title of ['Shared Work','Priority Work'])for(const destination of ['merged','in_work']){const card=page.getByTestId('task-card').filter({has:page.getByRole('button',{name:title,exact:true})});await card.dragTo(page.getByTestId(`column-${destination}`));await expect(page.getByTestId(`column-${destination}`).getByRole('button',{name:title,exact:true})).toBeVisible();await expect(card).toHaveAttribute('data-priority',title==='Shared Work'?'':'H');expect(await card.evaluate(element=>getComputedStyle(element).borderInlineStartColor)).toBe(title==='Shared Work'?grey:blue);}
   await expect(occupied.getByTestId('task-card')).toHaveCount(2);await expect(empty).toHaveAttribute('data-empty','true');
   await page.setViewportSize({width:390,height:844});const mobile=await page.locator('.board-column').evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().width));expect(new Set(mobile).size).toBe(1);
@@ -1223,9 +1243,9 @@ test('F12 collapsible task rows align metadata and hide document identifiers',as
   await page.getByRole('tab',{name:'List',exact:true}).click();const list=page.getByRole('region',{name:'Markdown task list'});
   await expect(list.locator('[data-task-row]')).toHaveCount(4);await expect(list).not.toContainText('#task-secret');await expect(list).not.toContainText('#parent');
   const compact=await list.locator('.list-row').evaluateAll(rows=>rows.map(row=>({height:row.getBoundingClientRect().height,root:parseFloat(getComputedStyle(document.documentElement).fontSize),weight:getComputedStyle(row.querySelector('.list-title')!).fontWeight,line:parseFloat(getComputedStyle(row.querySelector('.markdown-entry')!).lineHeight)/parseFloat(getComputedStyle(row.querySelector('.markdown-entry')!).fontSize)})));for(const row of compact){expect(Number(row.weight)).toBeGreaterThanOrEqual(700);expect(row.line).toBeCloseTo(1.25,1);expect(row.height).toBeLessThanOrEqual(row.root*1.75);}
-  const chosen=list.locator('[data-reference="task-secret"] > .list-row');await chosen.getByRole('button',{name:'Child',exact:true}).click();await expect(chosen).toHaveAttribute('data-selected','true');await page.mouse.move(0,0);const paint=await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).boxShadow}));expect(paint.marker).not.toBe('none');expect(paint.background).not.toBe(await list.locator('[data-reference="other"] > .list-row').evaluate(element=>getComputedStyle(element).backgroundColor));
-  await page.getByRole('tab',{name:'Board',exact:true}).click();await page.getByRole('tab',{name:'List',exact:true}).click();await expect(chosen.getByRole('button',{name:'Child',exact:true})).toHaveAttribute('aria-current','true');expect(await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).boxShadow}))).toEqual(paint);
-  const projectId=new URL(page.url()).searchParams.get('project');const snapshot=await(await page.request.get(`${appBase}/api/projects/${projectId}`)).json();const other=snapshot.tasks.find((task:any)=>task.reference==='other');const identity=await(await page.request.get(`${appBase}/api/me`)).json();const changed=await page.request.post(`${appBase}/api/projects/${projectId}/tasks/${other.id}`,{headers:{'X-CSRF-Token':identity.csrf_token,Origin:appOrigin},data:{task:{...other,description:'Updated through the API'},expected_version:other.version}});expect(changed.ok()).toBe(true);await expect(list.locator('[data-reference="other"] > .list-row')).toContainText('Updated through the API');await expect(chosen).toHaveAttribute('data-selected','true');expect(await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).boxShadow}))).toEqual(paint);
+  const chosen=list.locator('[data-reference="task-secret"] > .list-row');await chosen.getByRole('button',{name:'Child',exact:true}).click();await expect(chosen).toHaveAttribute('data-selected','true');await page.mouse.move(0,0);const paint=await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).outlineStyle}));expect(paint.marker).not.toBe('none');expect(paint.background).not.toBe(await list.locator('[data-reference="other"] > .list-row').evaluate(element=>getComputedStyle(element).backgroundColor));
+  await page.getByRole('tab',{name:'Board',exact:true}).click();await page.getByRole('tab',{name:'List',exact:true}).click();await expect(chosen.getByRole('button',{name:'Child',exact:true})).toHaveAttribute('aria-current','true');expect(await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).outlineStyle}))).toEqual(paint);
+  const projectId=new URL(page.url()).searchParams.get('project');const snapshot=await(await page.request.get(`${appBase}/api/projects/${projectId}`)).json();const other=snapshot.tasks.find((task:any)=>task.reference==='other');const identity=await(await page.request.get(`${appBase}/api/me`)).json();const changed=await page.request.post(`${appBase}/api/projects/${projectId}/tasks/${other.id}`,{headers:{'X-CSRF-Token':identity.csrf_token,Origin:appOrigin},data:{task:{...other,description:'Updated through the API'},expected_version:other.version}});expect(changed.ok()).toBe(true);await expect(list.locator('[data-reference="other"] > .list-row')).toContainText('Updated through the API');await expect(chosen).toHaveAttribute('data-selected','true');expect(await chosen.evaluate(element=>({background:getComputedStyle(element).backgroundColor,marker:getComputedStyle(element).outlineStyle}))).toEqual(paint);
   const parent=list.getByRole('button',{name:'Collapse Parent',exact:true});await parent.click();await expect(list.locator('[data-reference="task-secret"]')).toBeHidden();await expect(list.locator('[data-reference="leaf"]')).toBeHidden();
   await expect(list.getByRole('button',{name:'Expand Parent',exact:true})).toHaveAttribute('aria-expanded','false');
   await page.getByRole('tab',{name:'Board',exact:true}).click();await page.getByRole('tab',{name:'List',exact:true}).click();await expect(list.locator('[data-reference="task-secret"]')).toBeHidden();
@@ -1251,7 +1271,7 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   await login(page);await project(page);
   await seedTasks(page,`# Ordered Work ${test.info().project.name} ${Date.now()}\n\n- ⏳M3 Parent - Parent Work #parent\n  - ⬜H2 20261115 Child - Child Work #child ^\n    - 📄L1 Leaf - Leaf Work #leaf\n- ✅M1 Other - Other Work #other\n`);
   await page.getByRole('tab',{name:'List',exact:true}).click();
-  const tabs=await page.getByRole('tablist',{name:'Project views'}).getByRole('tab').allTextContents();expect(tabs).toEqual(['Bubbles','Board','List','Sprints','History','Members']);
+  const tabs=await page.getByRole('tablist',{name:'Project views'}).getByRole('tab').allTextContents();expect(tabs).toEqual(['Bubbles','Board','List','Sprints','History','Members','Settings']);
   const list=page.getByRole('region',{name:'Markdown task list'});const rows=list.locator('[data-task-row]');
   const mirror=await context.newPage();await mirror.goto(page.url());await expect(mirror.getByRole('button',{name:'Add task',exact:true})).toBeEnabled();await mirror.getByRole('tab',{name:'List',exact:true}).click();
   await mirror.getByRole('button',{name:'Move Child',exact:true}).focus();
@@ -1263,7 +1283,7 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   for(const [index,title]of ['Parent','Child','Leaf','Other'].entries())expect(presented[index]).toContain(title);
   expect(presented.join('\n')).not.toMatch(/#(?:parent|child|leaf|other)/);
   await expect(rows.locator('.task-meta-cell').nth(3)).toHaveText('⬜');await expect(rows.locator('.task-meta-cell').nth(4)).toHaveText('H');await expect(rows.locator('.task-meta-cell').nth(5)).toHaveText('2');
-  const shortDate=await page.evaluate(()=>new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date(2026,10,15)));await expect(rows.locator('time')).toHaveText(shortDate);expect(exported).toContain('#child ^');
+  const shortDate=await page.evaluate(()=>new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date(2026,10,15)));await expect(rows.locator('time')).toHaveText(shortDate);expect(exported).toContain('#child');expect(exported).not.toContain('#child ^');
   const child=list.locator('[data-reference="child"] > .list-row');
   const handle=child.getByRole('button',{name:'Move Child',exact:true});
   await handle.press('Space');await handle.press('ArrowLeft');await handle.press('Enter');
@@ -1307,6 +1327,93 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   expect((await page.request.post(`${base}/members`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{user_id:readerMe.user.id,role:'member',expected_sequence:membership.sequence}})).ok()).toBe(true);
   await readonly.goto(page.url());await readonly.getByRole('tab',{name:'List',exact:true}).click();const disabled=readonly.locator('.list-handle');await expect(disabled).toHaveCount(4);for(const button of await disabled.all())await expect(button).toBeDisabled();
   const unchanged=await(await readonly.request.get(base)).json();const forbidden=await readonly.request.post(`${base}/tasks/${unchanged.tasks[0].id}/move`,{headers:{'X-CSRF-Token':readerMe.csrf_token,Origin:appOrigin},data:{parent_id:null,before_id:null,expected_sequence:unchanged.sequence}});expect(forbidden.status()).toBe(403);expect((await(await readonly.request.get(base)).json()).sequence).toBe(unchanged.sequence);await readonlyContext.close();
+});
+
+test('F1 F3 F4 F5 F12 F13 configurable workflow persists shared styles, ordered values and protected permissions',async({page,browser})=>{
+  await login(page);await project(page);
+  const id=new URL(page.url()).searchParams.get('project')!;const base=`${appBase}/api/projects/${id}`;
+  const me=await(await page.request.get(`${appBase}/api/me`)).json();const headers={'X-CSRF-Token':me.csrf_token,Origin:appOrigin};
+  const original=await(await page.request.get(`${appBase}/api/settings`)).json();
+  expect(original.permissions).toHaveLength(20);expect(new Set(original.permissions).size).toBe(20);
+  expect(original.configuration.statuses.map((item:any)=>item.label)).toEqual(['Open','Planned','In Work','Merged','Staged','Deployed','Waiting','Dropped']);
+  expect(original.configuration.roles.map((item:any)=>item.label)).toEqual(['Viewer','Developer','Project Manager','Administrator']);
+  await expect(page.getByRole('link',{name:'My profile',exact:true})).toHaveAttribute('href',/\/auth\/if\/user\/#\/settings$/);
+  await expect(page.getByRole('link',{name:'User management',exact:true})).toHaveAttribute('href',/\/auth\/if\/admin\/#\/core\/users$/);
+  const readContext=await browser.newContext();const reader=await readContext.newPage();
+  try{
+    await login(reader,'reader');await expect(reader.getByRole('link',{name:'My profile',exact:true})).toBeVisible();await expect(reader.getByRole('link',{name:'User management',exact:true})).toHaveCount(0);
+    const readonly=await(await reader.request.get(`${appBase}/api/me`)).json();expect(Object.keys(readonly.configuration).sort()).toEqual(['border_color','priorities','statuses','version']);
+    const denied=await reader.request.post(`${appBase}/api/settings`,{headers:{'X-CSRF-Token':readonly.csrf_token,Origin:appOrigin},data:original.configuration});expect(denied.status()).toBe(403);
+    await page.getByRole('tab',{name:'Settings',exact:true}).click();
+    const statuses=page.getByRole('group',{name:'Statuses',exact:true});const priorities=page.getByRole('group',{name:'Priorities',exact:true});
+    await statuses.getByRole('button',{name:'Add status',exact:true}).click();const status=statuses.locator('.settings-row').last();
+    await status.getByLabel('ID',{exact:true}).fill('done');await status.getByLabel('Label',{exact:true}).fill('Review');await status.getByLabel('Markdown marker',{exact:true}).fill('🔎');await status.getByLabel('Background',{exact:true}).fill('#123456');await status.getByLabel('Completed',{exact:true}).check();
+    await priorities.getByRole('button',{name:'Add priority',exact:true}).click();const priority=priorities.locator('.settings-row').last();
+    await priority.getByLabel('Code',{exact:true}).fill('1');await priority.getByLabel('Label',{exact:true}).fill('Urgent');await priority.getByLabel('Border width',{exact:true}).fill('4');await priorities.getByRole('button',{name:'Move Urgent up',exact:true}).click();
+    await page.getByRole('button',{name:'Save settings',exact:true}).click();await expect(page.getByRole('status')).toHaveText('Settings saved');
+    const configuration=await(await page.request.get(`${appBase}/api/settings`)).json();expect(configuration.configuration.priorities.map((item:any)=>item.code)).toEqual(['H','M','1','L']);
+    expect((await page.request.post(`${appBase}/api/settings`,{headers,data:original.configuration})).status()).toBe(409);
+    const lockout=structuredClone(configuration.configuration);lockout.roles=lockout.roles.map((role:any)=>({...role,permissions:role.permissions.filter((permission:string)=>permission!=='administration.update')}));
+    expect((await page.request.post(`${appBase}/api/settings`,{headers,data:lockout})).status()).toBe(400);
+    await page.getByRole('tab',{name:'Bubbles',exact:true}).click();await seedTasks(page,'- 🔎13 Parent - Shared status background #style-parent\n  - 🔎12 Child - Shared child border #style-child\n- ✅12 Shipped - Default completed status #style-shipped');
+    const circle=tree(page).getByRole('button',{name:'Bubble Parent',exact:true});await expect(circle).toHaveAttribute('fill','#123456');
+    await page.getByRole('tab',{name:'Board',exact:true}).click();const card=page.getByTestId('task-card').filter({has:page.getByRole('button',{name:'Parent',exact:true})});
+    expect(await card.evaluate(element=>getComputedStyle(element).backgroundColor)).toBe('rgb(18, 52, 86)');expect(await card.evaluate(element=>parseFloat(getComputedStyle(element).borderInlineStartWidth))).toBe(4);
+    expect(await card.locator('.card-children li').evaluate(element=>getComputedStyle(element).backgroundColor)).toBe('rgb(18, 52, 86)');
+    await page.getByRole('tab',{name:'List',exact:true}).click();const row=page.locator('[data-reference="style-parent"] > .list-row');expect(await row.evaluate(element=>getComputedStyle(element).backgroundColor)).toBe('rgb(18, 52, 86)');
+    const downloaded=page.waitForEvent('download');await saveFormat(page,'Markdown');const markdown=await readFile((await(await downloaded).path())!,'utf8');expect(markdown).toContain('🔎13 Parent');expect(markdown).not.toContain(' ^');
+    const current=await(await page.request.get(base)).json();
+    const sprintResponse=await page.request.post(`${base}/sprints`,{headers,data:{sprint:{id:crypto.randomUUID(),title:'Configured completion',goal:'Count custom and default completed statuses',start_date:'2026-11-01',end_date:'2026-11-14',status:'active'},expected_sequence:current.sequence}});expect(sprintResponse.ok(),await sprintResponse.text()).toBe(true);const sprint=await sprintResponse.json();
+    for(const reference of ['style-parent','style-shipped']){const task=current.tasks.find((item:any)=>item.reference===reference);const saved=await page.request.post(`${base}/tasks/${task.id}`,{headers,data:{task:{...task,sprint_id:sprint.id},expected_version:task.version}});expect(saved.ok(),await saved.text()).toBe(true);}
+    await page.getByRole('tab',{name:'Sprints',exact:true}).click();await expect(page.locator('.sprint-planning li').filter({hasText:'Configured completion'})).toContainText('2/2 done');
+    await page.getByRole('tab',{name:'Board',exact:true}).click();await editTask(page,'Parent');const editor=page.getByRole('dialog',{name:'Edit task',exact:true});await expect(editor.getByRole('combobox',{name:'Status',exact:true})).toHaveValue('done');await editor.getByRole('button',{name:'Cancel',exact:true}).click();
+    await page.locator('.filters summary').click();await page.getByRole('combobox',{name:'Status filter',exact:true}).selectOption('done');await expect(page.getByTestId('column-done').getByTestId('task-card')).toHaveCount(1);await expect(page.getByTestId('column-deployed').getByTestId('task-card')).toHaveCount(0);
+    await page.reload();await expandSidebar(page);await page.getByRole('tab',{name:'Settings',exact:true}).click();await expect(page.getByRole('group',{name:'Statuses',exact:true}).getByLabel('ID',{exact:true}).last()).toHaveValue('done');
+  }finally{
+    const state=await(await page.request.get(base)).json();const deleted=await page.request.delete(base,{headers,data:{expected_sequence:state.sequence}});expect(deleted.ok(),await deleted.text()).toBe(true);createdProjects.delete(id);
+    const current=await(await page.request.get(`${appBase}/api/settings`)).json();const restored=await page.request.post(`${appBase}/api/settings`,{headers,data:{...original.configuration,version:current.configuration.version}});expect(restored.ok(),await restored.text()).toBe(true);await readContext.close();
+  }
+});
+
+test('F4 F5 F7 F12 formatted task previews extend normal hover without diagram icons',async({page})=>{
+  await login(page);await project(page);
+  const paragraphs=Array.from({length:30},(_,i)=>`Paragraph ${i+1}: Read the complete additional description.`).join('\n\n');
+  await seedTasks(page,'- ⏳M2 Preview - Short preview description #preview\n- ⬜M1 Brief - Only a short description #brief\n\n# Preview (#preview)\n\n## Acceptance\n\nRead **formatted details** and [documentation](https://example.org/).\n\n[Unsafe](javascript:alert(1))\n\n'+paragraphs);
+  const popup=page.getByRole('dialog',{name:'Task preview',exact:true});
+  for(const view of ['Bubbles','Board','List']){
+    await expandSidebar(page);await page.getByRole('tab',{name:view,exact:true}).click();
+    const target=view==='Bubbles'?tree(page).getByRole('button',{name:'Bubble Preview',exact:true}):page.locator(view==='Board'?'.card-title':'.list-title').filter({hasText:/^Preview$/});
+    await expect(page.locator('.description-indicator')).toHaveCount(0);
+    await expect(tree(page).locator('.description-indicator')).toHaveCount(0);
+    await target.hover();
+    await expect(popup).toBeVisible();await expect(popup).toHaveCount(1);
+    await expect(popup).toContainText('Short preview description');
+    await expect(popup.locator('strong')).toHaveText('formatted details');
+    await expect(popup.getByRole('heading',{name:'Acceptance',exact:true})).toBeVisible();
+    await expect(page.getByRole('dialog',{name:'Edit task',exact:true})).toHaveCount(0);
+    await expect(popup.locator('a[href^="javascript:"]')).toHaveCount(0);
+    await expect(popup).toHaveAttribute('data-pinned','false');await expect(popup).toHaveCSS('pointer-events','none');
+    await target.focus();await target.press('Alt+ArrowDown');await expect(popup).toHaveAttribute('data-pinned','true');await expect(popup).toHaveCSS('pointer-events','auto');
+    await popup.hover();
+    const text=popup.locator('.preview-text');
+    expect(await text.evaluate(element=>element.scrollHeight>element.clientHeight)).toBe(true);
+    await text.evaluate(element=>{element.scrollTop=element.scrollHeight;});
+    await expect(popup).toContainText('Paragraph 30');
+    await popup.getByRole('button',{name:'Close preview',exact:true}).focus();
+    await page.mouse.move(1,1);await expect(popup).toBeVisible();
+    await page.keyboard.press('Escape');await expect(popup).toBeHidden();
+  }
+  await page.setViewportSize({width:320,height:740});
+  const title=page.locator('.list-title').filter({hasText:/^Preview$/});
+  await title.focus();await title.press('Alt+ArrowDown');await expect(popup).toBeVisible();
+  const bounds=await popup.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(320);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(740);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await popup.getByRole('button',{name:'Close preview',exact:true}).click();
+  await page.locator('.list-title').filter({hasText:/^Brief$/}).hover();await expect(popup).toContainText('Only a short description');await expect(popup.locator('.markdown-preview')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1280,height:900});await expandSidebar(page);await page.getByRole('tab',{name:'Board',exact:true}).click();await page.locator('.card-title').filter({hasText:/^Preview$/}).click();
+  const heading=page.locator('.ProseMirror h2').first();await expect(heading).toBeVisible();
+  expect(await heading.evaluate(element=>getComputedStyle(element).marginBlockStart)).toBe('0px');
 });
 
 test('F4 F5 F8 runtime print fixture with populated planning and revisions',async({page,context})=>{

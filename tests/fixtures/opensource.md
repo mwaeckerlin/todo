@@ -93,7 +93,7 @@ Demonstration data for exploring the task views. Tasks, statuses, priorities and
     - ⬜H1 Workflow Copies - Verify Workflow Copies Behavior #retired-0-0 ^
     - ⏳M2 Manual Tag Lists - Verify Manual Tag Lists Behavior #retired-0-1
 
-# foundations Container Foundations
+# Container Foundations (#foundations)
 
 ## Scope
 
@@ -105,7 +105,7 @@ Keep runtime images small and build environments reproducible. Each component re
 - Verify the unprivileged runtime user.
 - Publish only after the complete regression passes.
 
-# web Web Services
+# Web Services (#web)
 
 ## Browser Verification
 
@@ -121,7 +121,7 @@ Keep runtime images small and build environments reproducible. Each component re
 npm test
 ```
 
-# tools Developer Tools
+# Developer Tools (#tools)
 
 ## Task Navigation
 

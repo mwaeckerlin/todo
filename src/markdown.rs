@@ -1,4 +1,4 @@
-use crate::model::{Task, STATUSES, ICONS};
+use crate::model::{Task, ICONS};
 use std::collections::{HashMap, HashSet};
 use regex::Regex;
 
@@ -25,8 +25,13 @@ fn trim_details(input:&str)->String{
 }
 
 pub fn parse(input: &str, existing: &HashMap<String, Task>) -> Result<Parsed, String> {
-    let entry = Regex::new(r"^( *)(?:- )([⬜📄⏳🔀✅⏸❌])\u{fe0f}?([HML]?)([0-9]) (?:([0-9]{8}) )?(.+?) - (.+?)(?: \[([^\]]*)\])?(?: #([^\s]+))?(?: (\^))?\s*$").unwrap();
-    let heading = Regex::new(r"^# ([^\s]+) (.+)$").unwrap();
+    parse_with_settings(input,existing,&crate::settings::Settings::default())
+}
+pub fn parse_with_settings(input:&str,existing:&HashMap<String,Task>,settings:&crate::settings::Settings)->Result<Parsed,String>{
+    let mut markers=settings.statuses.iter().map(|status|regex::escape(&status.marker)).collect::<Vec<_>>();markers.sort_by_key(|marker|std::cmp::Reverse(marker.len()));
+    let entry = Regex::new(&format!(r"^( *)(?:- )({})\u{{fe0f}}?([A-Za-z0-9]?)([0-9]) (?:([0-9]{{8}}) )?(.+?) - (.+?)(?: \[([^\]]*)\])?(?: #([^\s]+))?(?: (\^))?\s*$",markers.join("|"))).map_err(|_|"The configured Markdown markers could not be read".to_owned())?;
+    let heading = Regex::new(r"^# (.+) \(#([^\s()]+)\)$").unwrap();
+    let legacy_heading = Regex::new(r"^# ([^\s]+) (.+)$").unwrap();
     let mut tasks: Vec<Task> = vec![];
     let mut stack: Vec<String> = vec![];
     let mut refs = HashSet::new();
@@ -51,11 +56,12 @@ pub fn parse(input: &str, existing: &HashMap<String, Task>) -> Result<Parsed, St
         let line=raw.trim_end_matches('\n').trim_end_matches('\r');let trimmed=line.trim_start();
         while protected_index<protected.len()&&protected[protected_index].end<=line_start{protected_index+=1;}
         let is_protected=protected.get(protected_index).is_some_and(|range|range.contains(&line_start));
-        if list_started && chapter_lines.contains(&line_start) && let Some(h) = heading.captures(line) {
-            let reference = &h[1];
+        let detail_reference=heading.captures(line).map(|captures|captures[2].to_owned())
+            .or_else(||legacy_heading.captures(line).map(|captures|captures[1].to_owned()));
+        if list_started && chapter_lines.contains(&line_start) && let Some(reference) = detail_reference {
             let index = tasks.iter().position(|t| t.reference == reference)
                 .ok_or_else(|| format!("Line {}: detail heading references unknown task {reference}", number + 1))?;
-            if !chapters.insert(reference.to_string()) { return Err(format!("Line {}: duplicate detail chapter", number + 1)); }
+            if !chapters.insert(reference) { return Err(format!("Line {}: duplicate detail chapter", number + 1)); }
             details = Some(index); details_started = true; continue;
         }
         if let Some(i) = details { tasks[i].details.push_str(&format!("{line}\n")); continue; }
@@ -80,13 +86,13 @@ pub fn parse(input: &str, existing: &HashMap<String, Task>) -> Result<Parsed, St
             let mut task = existing.get(&reference).cloned().unwrap_or_else(|| Task { id: uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL,reference.as_bytes()).to_string(), ..Default::default() });
             task.reference = reference;
             task.parent_id = stack.last().cloned();
-            task.status = STATUSES[ICONS.iter().position(|i| *i == &c[2]).unwrap()].into();
+            task.status = settings.statuses.iter().find(|status|status.marker==c[2]).unwrap().id.clone();
             task.priority = c[3].into(); task.complexity = c[4].parse().unwrap();
-            task.due_date = c.get(5).map(|m| chrono::NaiveDate::parse_from_str(m.as_str(), "%Y%m%d").map(|d| d.to_string()))
+            task.due_date = c.get(5).map(|m| crate::calendar::date(m.as_str(), "").map(crate::calendar::iso).ok_or(()))
                 .transpose().map_err(|_| format!("Line {}: invalid due date", number+1))?;
             task.title = title; task.description = unescape(c[7].trim());
             task.owners = c.get(8).map(|m| m.as_str().split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
-            task.next_week = c.get(10).is_some(); task.details.clear(); task.order = tasks.len() as i64;
+            task.next_week = false; task.details.clear(); task.order = tasks.len() as i64;
             stack.push(task.id.clone()); tasks.push(task);
         } else if trimmed.starts_with("- ") && list_started || trimmed.starts_with("- ") && trimmed.chars().nth(2).is_some_and(|c| ICONS.iter().any(|i| i.starts_with(c))) {
             return Err(format!("Line {}: invalid task entry", number+1));
@@ -99,30 +105,33 @@ pub fn parse(input: &str, existing: &HashMap<String, Task>) -> Result<Parsed, St
 }
 
 pub fn render(tasks: &[Task], preamble: &str) -> Result<String,String> {
-    fn children(out: &mut String, tasks: &[Task], parent: Option<&str>, depth: usize,visible:&mut HashSet<String>) {
+    render_with_settings(tasks,preamble,&crate::settings::Settings::default())
+}
+pub fn render_with_settings(tasks:&[Task],preamble:&str,settings:&crate::settings::Settings)->Result<String,String>{
+    fn children(out: &mut String, tasks: &[Task], parent: Option<&str>, depth: usize,visible:&mut HashSet<String>,settings:&crate::settings::Settings) {
         let mut items: Vec<_> = tasks.iter().filter(|t| t.parent_id.as_deref() == parent && !t.archived).collect();
         items.sort_by_key(|t| t.order);
         for t in items {
             visible.insert(t.id.clone());
-            let icon = ICONS[STATUSES.iter().position(|s| *s == t.status).unwrap_or(0)];
+            let icon = settings.status(&t.status).map(|status|status.marker.as_str()).unwrap_or("⬜");
             let due = t.due_date.as_ref().map(|d| format!("{} ", d.replace('-', ""))).unwrap_or_default();
             let title=if t.due_date.is_none()&&t.title.as_bytes().get(..8).is_some_and(|prefix|prefix.iter().all(|b|b.is_ascii_digit()))&&t.title.as_bytes().get(8)==Some(&b' '){format!(" {}",escape(&t.title))}else{escape(&t.title)};
             let owners = if t.owners.is_empty() { String::new() } else { format!(" [{}]", t.owners.join(",")) };
-            out.push_str(&format!("{}- {icon}{}{} {due}{title} - {}{owners} #{}{}\n", "  ".repeat(depth), t.priority, t.complexity, escape(&t.description), t.reference, if t.next_week { " ^" } else { "" }));
-            children(out, tasks, Some(&t.id), depth+1,visible);
+            out.push_str(&format!("{}- {icon}{}{} {due}{title} - {}{owners} #{}\n", "  ".repeat(depth), t.priority, t.complexity, escape(&t.description), t.reference));
+            children(out, tasks, Some(&t.id), depth+1,visible,settings);
         }
     }
     let mut output = format!("{}\n\n", if preamble.is_empty() { "# Task Tree" } else { preamble });
     let mut visible=HashSet::new();
-    children(&mut output, tasks, None, 0,&mut visible);
+    children(&mut output, tasks, None, 0,&mut visible,settings);
     for t in tasks.iter().filter(|t| visible.contains(&t.id) && !t.details.is_empty()) {
-        output.push_str(&format!("\n# {} {}\n\n{}\n", t.reference, t.title, t.details));
+        output.push_str(&format!("\n# {} (#{})\n\n{}\n", t.title, t.reference, t.details));
     }
     if !visible.is_empty(){
         let existing=tasks.iter().map(|task|(task.reference.clone(),task.clone())).collect::<HashMap<_,_>>();
-        let decoded=parse(&output,&existing)?;
+        let decoded=parse_with_settings(&output,&existing,settings)?;
         for task in tasks.iter().filter(|task|visible.contains(&task.id)){
-            let same=decoded.tasks.iter().find(|parsed|parsed.id==task.id).is_some_and(|parsed|parsed.title==task.title&&parsed.description==task.description&&parsed.parent_id==task.parent_id&&parsed.status==task.status&&parsed.priority==task.priority&&parsed.complexity==task.complexity&&parsed.due_date==task.due_date&&parsed.owners==task.owners&&parsed.reference==task.reference&&parsed.next_week==task.next_week&&parsed.details==trim_details(&task.details));
+            let same=decoded.tasks.iter().find(|parsed|parsed.id==task.id).is_some_and(|parsed|parsed.title==task.title&&parsed.description==task.description&&parsed.parent_id==task.parent_id&&(parsed.status==task.status||task.status=="done"&&parsed.status=="deployed")&&parsed.priority==task.priority&&parsed.complexity==task.complexity&&parsed.due_date==task.due_date&&parsed.owners==task.owners&&parsed.reference==task.reference&&parsed.details==trim_details(&task.details));
             if !same{return Err(format!("Task {} cannot be exported as TODO Markdown without changing its content. Complete its Markdown blocks or use JSON export.",task.reference));}
         }
     }

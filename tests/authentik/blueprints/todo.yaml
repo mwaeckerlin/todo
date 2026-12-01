@@ -17,6 +17,33 @@ entries:
       name: todo-reader
     attrs:
       is_superuser: false
+  - model: authentik_core.group
+    identifiers:
+      name: todo-manager
+    attrs:
+      is_superuser: false
+  - model: authentik_core.group
+    identifiers:
+      name: todo-developer
+    attrs:
+      is_superuser: false
+  - model: authentik_core.group
+    identifiers:
+      name: todo-viewer
+    attrs:
+      is_superuser: false
+  - model: authentik_providers_oauth2.scopemapping
+    id: todo-profile
+    identifiers:
+      name: TODO Profile
+    attrs:
+      scope_name: profile
+      expression: |
+        return {
+            "preferred_username": request.user.username,
+            "groups": list(request.user.ak_groups.values_list("name", flat=True)),
+            "is_superuser": request.user.is_superuser,
+        }
   - model: authentik_providers_oauth2.oauth2provider
     id: todo-provider
     identifiers:
@@ -36,7 +63,7 @@ entries:
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
       property_mappings:
         - !Find [authentik_providers_oauth2.scopemapping, [scope_name, openid]]
-        - !Find [authentik_providers_oauth2.scopemapping, [scope_name, profile]]
+        - !KeyOf todo-profile
       sub_mode: hashed_user_id
       issuer_mode: per_provider
       include_claims_in_id_token: true

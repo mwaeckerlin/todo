@@ -33,7 +33,7 @@ Rust backend, React frontend, SQL portability, OIDC-only authentication and the 
 
 ## 3. Context and Scope
 
-The browser communicates with one same-origin service. Authentik establishes identity. PostgreSQL, MySQL or MariaDB stores data. Markdown and JSON exchange project contents. The original Python renderer generates SVG and interactive HTML; the browser converts the SVG to PNG. Database backups belong to the deployment operator.
+The browser communicates with one same-origin service. Authentik establishes identity. PostgreSQL, MySQL or MariaDB stores data. Markdown and JSON exchange project contents. The service's task-tree renderer generates SVG and interactive HTML; the browser converts the SVG to PNG. Database backups belong to the deployment operator.
 
 ## 4. Solution Strategy
 
@@ -62,25 +62,25 @@ Browser --> Authentik : sign-in
 
 </details>
 
-`src/model.rs` defines persistent documents and API values. `src/markdown.rs` parses and renders the task grammar. `src/service.rs` implements authentication, authorisation, transactions, events and delivery. Frontend components separate Bubbles, the editor, History and sprint planning. `src/renderer.rs` invokes the staged canonical `renderer/task-tree.py` through a JSON adapter. Bubbles and exports use its same drawing functions, fonts and HTML. The HTML builder emits `task-tree-view`; React imports the same generated custom element and keeps it mounted across view switches. A browser bridge connects it to task navigation and editing. Diagram responses deny framing.
+`src/model.rs` defines persistent documents and API values. `src/settings.rs` defines configurable statuses, priorities, roles and permission grants; `src/calendar.rs` handles dates and timestamps. `src/markdown.rs` parses and renders the task grammar. `src/service.rs` implements authentication, authorisation, transactions, events and delivery. Frontend components separate Bubbles, the editor, History and sprint planning. `src/renderer/` packs the circles, plans the labels with the embedded Noto Sans fonts and writes the SVG and the interactive HTML in the service process. Bubbles and exports use its same drawing, fonts and HTML. The HTML embeds `task-tree-view` from `renderer/task-tree-element.js`; React imports the same generated custom element and keeps it mounted across view switches. A browser bridge connects it to task navigation and editing. Diagram responses deny framing.
 
 ## 6. Runtime View
 
 OIDC sign-in creates a short-lived state/nonce/PKCE record. The callback consumes it once, validates the signed ID token and establishes a new opaque session. Role configuration is evaluated on requests. A task save validates access, version, hierarchy and planning rules, updates the project with compare-and-swap, inserts its immutable event and commits. WebSocket listeners receive an immediate in-process signal and also query the durable stream, supporting multiple instances and reconnects. Restore reads a historical snapshot, copies selected fields into a current task and records a new event.
 
-Project loading validates the complete document before an atomic create or merge selected by its canonical title. Project lifecycle operations use administrator authorisation, CSRF protection and optimistic sequence checks. Session validity uses a separate authenticated WebSocket, an explicit invalid-session close code and a server-derived local expiry. A browser session generation rejects responses completing after invalidation; cross-tab invalidation clears the complete application state.
+Project loading validates the complete document before an atomic create or merge selected by its canonical title. Project lifecycle operations require the matching `projects.create`, `projects.update` or `projects.delete` grant of the caller's roles, by default held by Project Managers for create and rename and by Administrators for all three, together with CSRF protection and optimistic sequence checks. Session validity uses a separate authenticated WebSocket, an explicit invalid-session close code and a server-derived local expiry. A browser session generation rejects responses completing after invalidation; cross-tab invalidation clears the complete application state.
 
 ## 7. Deployment View
 
-The Dockerfile builds frontend assets, a static Rust binary and the Python/Pillow/Fontconfig runtime using build-only base images, then copies their runtime files into `mwaeckerlin/scratch`. The final image contains no shell or package manager. Compose builds that image, a local Traefik image and an Authentik image containing an application and group blueprint. Traefik publishes the sole loopback port, default 8326, and routes `/auth/` to Authentik and `/todo/` to TODO. The file provider requires no Docker socket. Named volumes retain database and identity media state. Production requires HTTPS and external secret provisioning. A provider-address migration can retain the previous identity namespace explicitly while requiring tokens from the new configured issuer.
+The Dockerfile builds the frontend assets on `mwaeckerlin/nodejs-build` and a static Rust binary that embeds them on `mwaeckerlin/very-base`, then copies only that binary into `mwaeckerlin/scratch`. The final image contains no shell or package manager. Compose builds that image, a local Traefik image and an Authentik image containing an application and group blueprint. Traefik publishes the sole loopback port, default 8326, and routes `/auth/` to Authentik and `/todo/` to TODO. The file provider requires no Docker socket. Named volumes retain database and identity media state. Production requires HTTPS and external secret provisioning. A provider-address migration can retain the previous identity namespace explicitly while requiring tokens from the new configured issuer.
 
 ## 8. Cross-cutting Concepts
 
-Identity uses issuer plus subject; task owners reference its immutable local digest. Membership scopes projects while role claims or environment assignments determine capability. Task IDs remain stable and human references support Markdown merge. Project sequence numbers order events, and task versions detect stale edits. JSON-imported history identifies its importing actor and source revision. No import changes membership or role configuration.
+Identity uses issuer plus subject; task owners reference its immutable local digest. Project membership limits access unless a configured role grants Administration read, which permits access to every project. The roles resolved from saved provider groups or explicit subject assignments determine the available operations. Task IDs remain stable and human references support Markdown merge. Project sequence numbers order events, and task versions detect stale edits. JSON-imported history identifies its importing actor and source revision. No import changes membership or role configuration.
 
 ## 9. Architecture Decisions
 
-REST handles mutations and snapshots; WebSockets announce committed changes and replay by sequence. Project documents stored as SQL text keep the transaction portable across engines. Separate event rows retain complete history. Explicit field restoration avoids silent overwrites and preserves later versions. React/Vite avoids a second server runtime in the deliverable.
+REST handles mutations and snapshots; WebSockets announce committed changes and replay by sequence. Project documents stored as SQL text keep the transaction portable across engines. Separate event rows retain complete history. Explicit field restoration avoids silent overwrites and preserves later versions. React/Vite avoids a second server runtime in the deliverable. The task-tree renderer runs inside the Rust service with embedded fonts, so the image carries no interpreter; it keeps the floating-point operations and number formats of the first renderer, and the recorded drawings pin every output byte.
 
 ## 10. Quality Requirements
 
@@ -88,7 +88,7 @@ Browser journeys exercise persistence and rendered behaviour in two engines. Neg
 
 ## 11. Risks and Technical Debt
 
-Each project is one optimistic write unit, so concurrent edits to unrelated tasks can still conflict. Clients retain drafts and require explicit reconciliation. Identity-provider roles are cached for the application session; shorter session duration reduces revocation delay. A JSON file supplies historical author claims, which remain marked as imported. An export containing complete history can contain text removed from the current task and requires corresponding protection.
+Each project is one optimistic write unit, so concurrent edits to unrelated tasks can still conflict. Clients retain drafts and require explicit reconciliation. Provider group claims are retained for the application session; shorter session duration reduces the delay before changed provider groups are read. Saved application-role grants are evaluated on each authenticated request. A JSON file supplies historical author claims, which remain marked as imported. An export containing complete history can contain text removed from the current task and requires corresponding protection. A label word that starts with a lone Hebrew or Mongolian combining mark, or with an unassigned code point, measures differently from the first renderer, because Noto Sans has no glyph for it and the shaping libraries place the replacement glyph differently.
 
 ## 12. Glossary
 

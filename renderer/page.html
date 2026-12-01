@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Task Tree</title>
+<style>
+__FONTS__
+:root { --ink: __INK__; --surface: __SURFACE__; --quiet: __QUIET__; --paper: #fff; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--surface); color: var(--ink); font-family: __FONT_FAMILY__; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; padding: 1rem 1rem 0.25rem; }
+h1 { font-size: 1.4rem; font-weight: 600; margin: 0; }
+nav { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+nav button { border: none; background: none; padding: 0 0.15rem; font: inherit; font-size: 1rem; color: #A65F5E; cursor: pointer; }
+nav button::after { content: '\203A'; padding-inline-start: 0.4rem; color: var(--quiet); }
+nav button:last-child { color: var(--ink); cursor: default; font-weight: 600; }
+nav button:last-child::after { content: none; }
+main { display: flex; flex-wrap: wrap; gap: 1rem; padding: 0 1rem 1rem; }
+#chart { flex: 1 1 36rem; min-inline-size: 0; }
+#chart svg { inline-size: 100%; block-size: auto; display: block; max-block-size: calc(100vh - 6rem); }
+aside { flex: 0 1 16rem; font-size: 0.85rem; }
+aside section { display: contents; }
+aside h2 { font-size: 0.95rem; font-weight: 600; margin: 1rem 0 0.4rem; }
+aside ul { list-style: none; margin: 0; padding: 0; }
+aside li { display: flex; align-items: center; gap: 0.5rem; margin: 0.25rem 0; }
+.swatch { inline-size: 1rem; block-size: 1rem; border-radius: 50%; flex: none; }
+#detail { position:fixed; inset-inline-start:var(--tip-x,0); inset-block-start:var(--tip-y,0); z-index:20; max-inline-size:min(26rem,var(--tip-width,calc(100vw - 1rem))); padding:.9rem 1rem; background:#fff; border:.0625rem solid var(--quiet); border-radius:.65rem; box-shadow:0 .25rem 1rem color-mix(in srgb,var(--ink) 20%,transparent); line-height:1.45; pointer-events:none; overflow-wrap:anywhere; overflow:hidden; }
+#detail[hidden] { display:none; }
+#detail strong { display:block; font-size:1.05rem; }
+#detail p { margin:.45rem 0; }
+#detail dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:.2rem .8rem; margin:.6rem 0 0; font-size:.85rem; }
+#detail dt { color:var(--quiet); }
+#detail dd { margin:0; font-variant-numeric:tabular-nums; }
+circle { cursor: pointer; transition: filter 0.15s; }
+circle:hover { filter: brightness(0.93); }
+text { pointer-events: none; text-anchor: middle; paint-order: stroke; stroke-linejoin: round; }
+@media print {
+  .tree-document { block-size: 100vh; display: flex; flex-direction: column; background: var(--paper); }
+  header { flex: none; padding: 0.5rem 1rem 0.25rem; }
+  h1 { font-size: 1rem; }
+  nav button { font-size: 0.75rem; }
+  main { flex: 1; min-block-size: 0; flex-direction: column; flex-wrap: nowrap; }
+  #chart { flex: 0 1 auto; min-block-size: 0; }
+  #chart svg { block-size: 100%; max-block-size: none; }
+  aside { flex: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0 1rem; font-size: 0.75rem; line-height: 1.2; }
+  aside section { display: block; }
+  aside h2 { font-size: 1em; margin: 0.75em 0 0.25em; }
+  aside li { margin: 0.1em 0; }
+  .swatch { inline-size: 1em; block-size: 1em; }
+}
+</style>
+</head>
+<body>
+<header><h1>Task Tree</h1><nav id="path" aria-label="Path in the tree"></nav></header>
+<main>
+<div id="chart"><svg id="svg" viewBox="0 0 1000 1000" role="application" tabindex="0" aria-label="Task tree as nested circles"></svg><div id="detail" role="tooltip" hidden></div></div>
+<aside>
+<section><h2>Status</h2><ul id="status"></ul></section>
+<section><h2>Priority</h2><ul id="priority"></ul></section>
+<section><h2>Border colour</h2><ul id="week"></ul></section>
+<section><h2>Due date</h2><ul id="due"></ul></section>
+<section><h2>Size</h2><p>Area grows with complexity; 9 is ten times the area of 0.</p></section>
+</aside>
+</main>

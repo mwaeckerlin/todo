@@ -18,7 +18,3 @@ playwright-report/
 *.db
 *.db-shm
 *.db-wal
-renderer/font-cache/
-font-cache/
-renderer/__pycache__/
-**/__pycache__/

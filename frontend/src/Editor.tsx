@@ -13,7 +13,8 @@ import { api } from './api';
 import { History } from './History';
 import { DateInput } from './DateInput';
 import { TaskSelection } from './TaskSelection';
-import { statuses, statusNames, userLabel, descendants, type Task, type User, type Revision, type Sprint } from './types';
+import { useWorkflow } from './Workflow';
+import { userLabel, descendants, type Task, type Person, type Revision, type Sprint } from './types';
 
 const toolbarIcon=(Icon:LucideIcon,label:string)=>renderToStaticMarkup(<Icon role="img" aria-label={label} aria-hidden={false}><title>{label}</title></Icon>);
 function MarkdownEditor({value,onChange,read}:{value:string;onChange:(text:string)=>void;read:React.MutableRefObject<(()=>string)|null>}){
@@ -31,9 +32,10 @@ function MarkdownEditor({value,onChange,read}:{value:string;onChange:(text:strin
   },[]);
   return <>{error&&<p role="alert">{error}</p>}<div ref={root} className="formatted-editor" aria-label="Formatted details" onKeyDown={event=>{const button=(event.target as Element).closest<HTMLButtonElement>('.milkdown-top-bar button');if(button&&(event.key==='Enter'||event.key===' ')){event.preventDefault();button.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true}));}}}/></>;
 }
-interface Props { project:string; initial:Task; tasks:Task[]; users:User[]; sprints:Sprint[]; readonly:boolean; onClose:()=>void; onSaved:(task:Task)=>void; refresh:number; titleOnly?:boolean }
+interface Props { project:string; initial:Task; tasks:Task[]; users:Person[]; sprints:Sprint[]; readonly:boolean; onClose:()=>void; onSaved:(task:Task)=>void; refresh:number; titleOnly?:boolean }
 export function Editor({project,initial,tasks,users,sprints,readonly,onClose,onSaved,refresh,titleOnly}:Props){
-  const referenceId=useId();const [referenceEditable,setReferenceEditable]=useState(false);
+  const {configuration,status}=useWorkflow();const statuses=configuration.statuses.map(item=>item.id);const statusNames=Object.fromEntries(configuration.statuses.map(item=>[item.id,item.label]));
+  const referenceId=useId(),headingId=useId();const [referenceEditable,setReferenceEditable]=useState(false);
   const [draft,setDraft]=useState<Task>(initial);const [baseline,setBaseline]=useState(initial);const [error,setError]=useState('');const [busy,setBusy]=useState(false);const [mode,setMode]=useState('Formatted');const [history,setHistory]=useState(false);const [discard,setDiscard]=useState(false);const [editorKey,setEditorKey]=useState(0);
   const dialog=useRef<HTMLDialogElement>(null);const detailsReader=useRef<(()=>string)|null>(null);const dirty=JSON.stringify(draft)!==JSON.stringify(baseline);const isNew=baseline.version===0;
   function snapshot(){return{...draft,details:detailsReader.current?.()??draft.details};}
@@ -46,8 +48,8 @@ export function Editor({project,initial,tasks,users,sprints,readonly,onClose,onS
   async function save(){setError('');setBusy(true);const value=snapshot();setDraft(value);try{const task=await api<Task>(`/api/projects/${project}/tasks${isNew?'':`/${draft.id}`}`,{task:value,expected_version:baseline.version});accept(task);onClose();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
   async function restore(revision:Revision,fields:string[]){setBusy(true);try{const task=await api<Task>(`/api/projects/${project}/tasks/${draft.id}/revert`,{revision_id:revision.id,fields,expected_version:baseline.version});accept(task);setHistory(false);}finally{setBusy(false);}}
   const invalidParents=new Set((draft.id?descendants(tasks,draft.id):[]).map(t=>t.id));
-  return <dialog ref={dialog} className="task-editor" onCancel={e=>{e.preventDefault();close();}}>
-    <header><h2>{isNew?'New task':'Edit task'}</h2></header>
+  return <dialog ref={dialog} className="task-editor" aria-labelledby={headingId} onCancel={e=>{e.preventDefault();close();}}>
+    <header><h2 id={headingId}>{isNew?'New task':'Edit task'}</h2></header>
     {discard?<section><p>Discard unsaved changes to this task?</p><button type="button" onClick={()=>setDiscard(false)}>Keep editing</button><button type="button" onClick={onClose}>Discard changes</button></section>:<>
     {error&&<p role="alert">{error}</p>}
     {stale&&<aside className="notice"><p>The task changed elsewhere. Your draft is retained.</p><button type="button" disabled={busy} onClick={()=>{if(current){setDraft(current);setBaseline(current);setEditorKey(k=>k+1);setError('');}}}>Reload current version</button></aside>}
@@ -55,8 +57,8 @@ export function Editor({project,initial,tasks,users,sprints,readonly,onClose,onS
     <fieldset disabled={readonly||busy} className="task-fields" aria-label="Task properties">
       <label data-field="Title">Title<input autoFocus={titleOnly} name="title" value={draft.title} required onChange={e=>change('title',e.target.value)}/></label>
       <label data-field="Description">Description<textarea name="description" rows={2} value={draft.description} required onChange={e=>change('description',e.target.value)}/></label>
-      <label data-field="Status">Status<select value={draft.status} onChange={e=>change('status',e.target.value)}>{statuses.map(s=><option key={s} value={s}>{statusNames[s]}</option>)}</select></label>
-      <label data-field="Priority">Priority<select value={draft.priority} onChange={e=>change('priority',e.target.value)}><option value="">None</option><option value="H">High</option><option value="M">Medium</option><option value="L">Low</option></select></label>
+      <label data-field="Status">Status<select value={status(draft.status)?.id??draft.status} onChange={e=>change('status',e.target.value)}>{statuses.map(s=><option key={s} value={s}>{statusNames[s]}</option>)}</select></label>
+      <label data-field="Priority">Priority<select value={draft.priority} onChange={e=>change('priority',e.target.value)}><option value="">None</option>{configuration.priorities.map(item=><option key={item.code} value={item.code}>{item.label||item.code}</option>)}</select></label>
       <label data-field="Complexity">Complexity<input type="number" min={0} max={9} value={draft.complexity} required onChange={e=>change('complexity',Number(e.target.value))}/></label>
       <DateInput value={draft.due_date} onChange={value=>change('due_date',value)}/>
       <label data-field="Parent">Parent<select value={draft.parent_id??''} onChange={e=>change('parent_id',e.target.value||null)}><option value="">Project root</option>{tasks.filter(t=>t.id===draft.parent_id||!invalidParents.has(t.id)&&!t.archived).map(t=><option key={t.id} value={t.id}>{t.title}</option>)}</select></label>
@@ -64,7 +66,6 @@ export function Editor({project,initial,tasks,users,sprints,readonly,onClose,onS
       <TaskSelection label="Owners" value={draft.owners} options={users.map(user=>({id:user.id,title:userLabel(user,users)}))} disabled={readonly||busy} onChange={value=>change('owners',value)}/>
       <label data-field="Sprint">Sprint<select value={draft.sprint_id??''} onChange={e=>change('sprint_id',e.target.value||null)}><option value="">Backlog</option>{sprints.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label>
       <TaskSelection label="Dependencies" value={draft.depends_on} options={tasks.filter(task=>task.id!==draft.id).map(task=>({id:task.id,title:task.title}))} disabled={readonly||busy} onChange={value=>change('depends_on',value)}/>
-      <label data-field="Next week" className="check"><input type="checkbox" checked={draft.next_week} onChange={e=>change('next_week',e.target.checked)}/>Next week</label>
       <label data-field="Archived" className="check"><input type="checkbox" checked={draft.archived} onChange={e=>change('archived',e.target.checked)}/>Archived</label>
     </fieldset>
     <section className="editor-content" inert={busy}><div role="tablist" aria-label="Details editor">

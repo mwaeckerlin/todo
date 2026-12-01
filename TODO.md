@@ -1,9 +1,17 @@
 # `TODO — mwaeckerlin/todo`
 
-Product backlog created on 2026-11-02. Requested additions cover task discussions, chat notifications, Gitea/GitLab/GitHub integration, release management, merge requests and reviews, automated development with OpenCode/Hermes/OpenClaw, wiki/documentation, release planning and release notes. Tool selections, additional product ideas and the plugin design are proposals for review. All additions remain open; complexity zero means not estimated. Priorities are recommendations. No delivery dates, owners or sprints have been assigned.
+The additions requested on 2026-11-02 cover task discussions, chat notifications, Gitea/GitLab/GitHub integration, release management, merge requests and reviews, automated development with OpenCode/Hermes/OpenClaw, wiki/documentation, release planning and release notes. Tool selections, additional product ideas and the plugin design are proposals for review. The proposed additions remain open; complexity zero means not estimated. Priorities are recommendations. No delivery dates, owners or sprints have been assigned.
 
 Completed capabilities remain under their product areas. Stable trailing feature IDs connect tasks, the feature specification and the test registry. Release verification remains part of Initial Release.
 
+Outstanding corrections requested on 2026-11-02 remain part of the initial release: a visible description/details indicator and formatted preview shared by Bubbles, Board and List, compact first-heading spacing in the editor, an import history diff identifying added/removed/changed task references and field values, and durable test continuation before the remaining regression runs.
+
+- ⏳H0 Configuration - Configurable Statuses, Priorities, Roles, Permissions And Shared Styles #todo-configuration
+  - ⏳H0 Workflow Settings - Ordered Statuses, Priorities, Role Grants And Consistent Task Colors #F13
+- ⏳H0 Authentik Access - Direct Sign-In, Profile And Administrator User Management Links #todo-authentik-access
+- ⏳H0 Image Without Python - Task-Tree Renderer In Rust And Frontend Build On nodejs-build #todo-without-python
+  - ⬜L0 Legend Branch Entry - The bubble legend lists a transparent «branch of the structure» entry although with the configured workflow every circle has its status fill #todo-legend-branch-entry
+  - ⬜H0 Empty Legend Headings - The bubble legend shows «Border colour» and «Due date» without entries because the legend styles override the hidden state of empty sections; correct it first in 0.1.4 with a regression test #todo-empty-legend-headings
 - ⏳H0 Initial Release - Initial public repository, CI/CD, complex sample, browser screenshots and README #todo-initial-release
 - ✅M0 Projects - Project Access, Live Collaboration And Revision History
   - ✅M0 Authentication and Projects - OIDC sign-in, roles, project access and project management #F1
@@ -71,6 +79,7 @@ Completed capabilities remain under their product areas. Stable trailing feature
   - ⬜M0 My Tasks - Review assigned tasks across authorized projects #todo-my-tasks
   - ⬜M0 Labels - Categorize tasks independently of their parent #todo-labels
 - ⬜M0 Planning Automation - Reduce repeated sprint and task setup #todo-planning
+  - ⬜M0 Weekly Planning Redesign - Replace This-Week And Next-Week Markers With A Planning Concept #todo-weekly-redesign
   - ✅M0 Sprints - Sprint goals, dates, status, task assignment and backlog filters #F10
   - ✅M0 Dependencies - Project prerequisites, cycle rejection and configurable enforcement #F11
   - ⬜M0 Sprint Recurrence - Configure a recurring sprint schedule #todo-sprint-recurrence
@@ -80,6 +89,7 @@ Completed capabilities remain under their product areas. Stable trailing feature
 - ⬜L0 Progress Overview - Review completion and delays across the task hierarchy #todo-progress
   - ⬜M0 Sprint Progress - Compare planned and completed work without treating complexity as time #todo-sprint-progress
   - ⬜L0 Project Milestones - Group delivery checkpoints and their related tasks #todo-milestones
+  - ⬜L0 Milestone Colors - Redesign Due-Date Presentation Within Milestone Planning #todo-milestone-colors
   - ⬜L0 Project Timeline - Compare project dates, milestones and dependencies #todo-timeline
 - ⬜M0 Mobile Usability - Complete Task Workflows Comfortably On Narrow Touch Screens #todo-mobile-usability
   - ⬜M0 Touch Workflows - Edit, Move, Discuss And Review Without Horizontal Scrolling #todo-mobile-workflows
@@ -89,7 +99,25 @@ Completed capabilities remain under their product areas. Stable trailing feature
   - ⬜L0 Intake Forms - Evaluate Structured Requests With Triage Before Project Admission #todo-intake
   - ⬜L0 Custom Fields - Evaluate Typed Project Properties With Portable Export #todo-custom-fields
 
-# todo-initial-release Initial Release
+# Configuration (#todo-configuration)
+
+## Requirements
+
+Requested on 2026-11-03. Persist editable and ordered statuses, priorities and roles in Settings. Default statuses are Open, Planned, In Work, Merged, Staged, Deployed, Waiting and Dropped. Default priorities are H (high), M (medium) and L (low), with a single letter or digit in Markdown and an optional descriptive label in the interface. Complexity remains 0–9. Default roles are Viewer, Developer, Project Manager and Administrator. CRUD permission definitions for Tasks, Projects, Configuration, User-Management and Administration remain fixed; authorized administrators assign them freely to configurable roles. Status colors and priority borders apply consistently to Bubbles, Board, List and Board children. Weekly markers and due-date colors are removed; their redesign remains in the planning backlog.
+
+# Authentik Access (#todo-authentik-access)
+
+## Requirements
+
+Requested on 2026-11-03. Redirect unauthenticated visitors directly to Authentik. Every authenticated user can open his Authentik profile. Authentik administrators can open Authentik user management from TODO.
+
+# Image Without Python (#todo-without-python)
+
+## Requirements
+
+Requested on 2026-11-29. Remove Python from the runtime image, the build stages, the build scripts, the tests and the CI setup. The frontend build stage uses `mwaeckerlin/nodejs-build` instead of a package install. Bubbles, Board, List and every SVG, PNG and HTML export retain their existing functions and appearance. Release acceptance requires the committed implementation and its successful automatic verification.
+
+# Initial Release (#todo-initial-release)
 
 ## Existing Work
 
@@ -99,7 +127,7 @@ Initial public repository, CI/CD, complex sample, browser screenshots and README
 
 Publish only after the complete regression passes. Keep local release verification distinct from the CI/CD checks of the published commit.
 
-# todo-discussions Discussions and Chat
+# Discussions and Chat (#todo-discussions)
 
 ## User Story
 
@@ -132,7 +160,7 @@ Zulip is the preferred candidate for evaluation: a private channel can match a p
 - [Zulip channel permissions](https://zulip.com/help/channel-permissions)
 - [Matrix JavaScript SDK](https://github.com/matrix-org/matrix-js-sdk)
 
-# todo-notifications Notifications
+# Notifications (#todo-notifications)
 
 ## Acceptance
 
@@ -142,7 +170,7 @@ Zulip is the preferred candidate for evaluation: a private channel can match a p
 - Reconnecting does not create duplicate inbox entries or duplicate notification delivery.
 - Delivery preferences distinguish chat messages from task-change alerts and permit disabling optional channels.
 
-# todo-development-integrations Development Integrations
+# Development Integrations (#todo-development-integrations)
 
 ## User Story
 
@@ -164,7 +192,7 @@ Open a task and inspect its repository, issue, merge request or pull request, re
 
 Keep source hosting, runners, artifact storage, code diffs and merge enforcement in the existing provider. Build the task associations, status summaries, configured transitions and history in TODO. Evaluate Forgejo as an additional Gitea-compatible candidate; verify its API behavior independently before advertising support. Start with links and inbound events; bidirectional issue synchronization remains a separate optional proposal.
 
-# todo-releases Release Management
+# Release Management (#todo-releases)
 
 ## User Story
 
@@ -183,7 +211,7 @@ Select a project version, assign its tasks and inspect prerequisites, reviews an
 
 Own release scope, readiness and reviewed note drafts in TODO. Connect Gitea, GitLab and GitHub for tags, releases and deployment evidence. Evaluate release-please or semantic-release for repository version automation and git-cliff for commit-based changelog input; those are candidate integrations, not mandatory dependencies or replacements for task-based release notes.
 
-# todo-automated-development Automated Development
+# Automated Development (#todo-automated-development)
 
 ## User Story
 
@@ -203,7 +231,7 @@ Choose a task and an authorized repository, select a configured agent and start 
 
 Keep task dispatch, permissions, run status, audit history and approval decisions in TODO. Run the selected development agent in an isolated worker or external service. Evaluate MCP for exposing limited task and documentation actions to agents; MCP does not replace authorization. Agent frameworks and their execution engines remain external dependencies.
 
-# todo-documentation Wiki and Documentation
+# Wiki and Documentation (#todo-documentation)
 
 ## User Story
 
@@ -221,7 +249,7 @@ Open a task or release, follow its documentation, inspect the linked version and
 
 BookStack, Wiki.js and Docmost are proposed wiki candidates. Repository Markdown with MkDocs or Docusaurus is proposed for documentation maintained through merge requests. Evaluate licensing, authentication, page APIs, revisions, search permissions and mobile editing before choosing a default.
 
-# todo-plugins Plugin System
+# Plugin System (#todo-plugins)
 
 ## User Story
 
@@ -241,7 +269,7 @@ Event delivery uses a transactional outbox, stable event IDs, idempotency keys, 
 - Contract tests cover duplicate events, lost responses, delayed delivery, rejected credentials, version incompatibility and partial outages.
 - The SDK supplies example connectors and validates manifests against the same contracts the server accepts.
 
-# todo-mobile-usability Mobile Usability
+# Mobile Usability (#todo-mobile-usability)
 
 ## Scope
 
@@ -254,7 +282,7 @@ Additional proposal based on the reported iPhone usability difference between Li
 - Browser Back, deep links and returning from a connected service preserve the expected task and draft.
 - Test real Safari/iPhone behavior as well as automated browser coverage; record the device and supported browser versions.
 
-# todo-workflow-improvements Workflow Improvements
+# Workflow Improvements (#todo-workflow-improvements)
 
 ## Proposals
 
@@ -264,7 +292,7 @@ Evaluate WIP limits, structured intake with triage and typed custom fields again
 
 Build task hierarchy, shared Bubbles/Board/List behavior, permissions, history, conflict handling, portable data, release scope and integration associations in TODO. Integrate chat servers, source hosting, CI/CD runners, agent execution and wiki storage through documented contracts. Inspect third-party licenses before copying or linking implementation code; a self-hosted edition alone does not establish compatibility with the project's MIT license.
 
-# todo-personal-views Personal Views
+# Personal Views (#todo-personal-views)
 
 ## Acceptance
 
@@ -273,7 +301,7 @@ Build task hierarchy, shared Bubbles/Board/List behavior, permissions, history, 
 - Labels categorize tasks without changing their hierarchy, status or ownership.
 - Existing Bubbles, Board and List views remain available for matching tasks.
 
-# todo-planning Planning Automation
+# Planning Automation (#todo-planning)
 
 ## Acceptance
 
@@ -282,7 +310,7 @@ Build task hierarchy, shared Bubbles/Board/List behavior, permissions, history, 
 - Templates create new task identities and preserve their intended child structure.
 - Repeated tasks retain completed occurrences and their history.
 
-# todo-progress Progress Overview
+# Progress Overview (#todo-progress)
 
 ## Acceptance
 
@@ -291,73 +319,79 @@ Build task hierarchy, shared Bubbles/Board/List behavior, permissions, history, 
 - Timeline dates and dependencies remain editable through the same task and planning data.
 - Project-wide summaries respect the current user's access.
 
-# F1 Authentication and Projects
+# Workflow Settings (#F13)
+
+## Implementation
+
+Persistent settings provide eight default statuses (including Staged and Deployed), ordered priority codes and labels, status colors, priority borders and configurable roles with fixed CRUD permissions. All task views and board child titles share these definitions. Changes require Configuration or Administration permissions, retain revision history, reject stale versions and prevent administrator lockout. Weekly markers and due-date warning colors are removed; redesign remains in the planning and milestones backlog. Verification is pending.
+
+# Authentication and Projects (#F1)
 
 ## Behavior
 
-Sign in through OIDC and retain user identity across account renames. Administrator, editor and reader roles combine with project membership. Administrators create, rename and delete projects and manage access; editors change assigned projects; readers inspect and export them. Task ownership grants no project membership. Sign-out and invalid sessions clear project data and drafts across tabs. Project names and Markdown document titles share one value. The sidebar and project controls fit desktop and narrow screens.
+Sign in through OIDC and retain user identity across account renames. Configurable roles combine with project membership; the defaults are Viewer, Developer, Project Manager and Administrator. Viewers inspect and export their projects and see their members; Developers also change their tasks; Project Managers also create and rename projects and manage their access; Administrators also delete projects and hold every permission. Task ownership grants no project membership. Sign-out and invalid sessions clear project data and drafts across tabs. Project names and Markdown document titles share one value. The sidebar and project controls fit desktop and narrow screens.
 
-# F2 Task Tree
+# Task Tree (#F2)
 
 ## Behavior
 
-Create and edit title, description, Markdown details, parent, status, priority, complexity, due date, multiple owners, sprint, dependencies, next-week marker and archive state. Stable identifiers preserve task identity across renames and moves. Parent selection rejects cycles and excessive hierarchy depth. Archiving a parent hides its subtree without destroying its saved data. Explicit date clearing, searchable owner selection and conflict checks retain complete task properties.
+Create and edit title, description, Markdown details, parent, status, priority, complexity, due date, multiple owners, sprint, dependencies and archive state. Stable identifiers preserve task identity across renames and moves. Parent selection rejects cycles and excessive hierarchy depth. Archiving a parent hides its subtree without destroying its saved data. Explicit date clearing, searchable owner selection and conflict checks retain complete task properties.
 
-# F3 Interchange and Exports
+# Interchange and Exports (#F3)
 
 ## Behavior
 
 Load Markdown or JSON through the native file chooser. The document title selects the project, and stable references merge tasks while preserving absent entries. Validate the complete import before applying it, retain detailed Markdown chapters and refuse ambiguous owners. Markdown export preserves the task tree; JSON also preserves sprints, dependencies, archived tasks and complete history. Download SVG, PNG or standalone interactive HTML for the filtered project or current subtree. Standalone HTML navigation works without a server.
 
-# F4 Bubbles
+# Bubbles (#F4)
 
 ## Behavior
 
-Display nested circles whose area represents complexity, with status fills, priority borders, due-date warnings and weekly markers. Navigate down through circles and back through the background or Escape. Open task editing by double-click, read a formatted hover popup and change properties through the context menu. Keyboard and touch controls provide alternative navigation. The view and picture exports use the same renderer, labels and fonts. Printing fits the diagram and legend to the selected page format.
+Display nested circles whose area represents complexity, with configured status fills and priority borders. Navigate down through circles and back through the background or Escape. Open task editing by double-click, read a formatted hover popup and change properties through the context menu. Keyboard and touch controls provide alternative navigation. The view and picture exports use the same renderer, labels and fonts. Printing fits the diagram and legend to the selected page format.
 
-# F5 Boards
+# Boards (#F5)
 
 ## Behavior
 
-Show immediate child tasks in Open, Planned, In Work, Merged, Done, Waiting and Dropped columns. Edit a card with one click and navigate through its child titles or a double-click. Drag a card between columns to change its status while preserving its children's statuses. Search and combine owner, status, priority, date, sprint and archive filters. Breadcrumbs retain the task hierarchy. Narrow screens stack status groups vertically.
+Show immediate child tasks in one column per configured status, by default Open, Planned, In Work, Merged, Staged, Deployed, Waiting and Dropped. Edit a card with one click and navigate through its child titles or a double-click. Drag a card between columns to change its status while preserving its children's statuses. Search and combine owner, status, priority, date, sprint and archive filters. Breadcrumbs retain the task hierarchy. Narrow screens stack status groups vertically.
 
-# F6 Live Collaboration
+# Live Collaboration (#F6)
 
 ## Behavior
 
 Receive committed changes through authenticated live connections in other sessions and tabs. Reconnect and recover missed changes after a disconnection. Remote updates retain the active view, diagram level, editor drafts, focus, selection and scroll positions. Stale task and sprint saves report conflicts and preserve the draft until an explicit reload. Session invalidation clears data independently of ordinary project updates.
 
-# F7 Text Editor
+# Text Editor (#F7)
 
 ## Behavior
 
 Edit task details with a formatted Markdown editor or its source view. The persistent toolbar supports headings, emphasis, links, lists, tables, code, undo and redo. Changing editor modes retains the latest text. Explicit saves persist the task and create a revision; closing a changed task requires keeping or discarding its draft. Readers can inspect formatted details and source. Executable HTML and unsafe URL schemes remain inactive.
 
-# F8 History and Revert
+# History and Revert (#F8)
 
 ## Behavior
 
 Inspect project and task history with author, time, operation and changed fields. Read complete historical title, description, details and property values, including before/after data. Load older revisions and retain the current selection when new revisions arrive. Restore selected fields or the whole task as a new revision while preserving intervening history. Conflict and identity validation prevent invalid restores. Readers inspect history; authorized editors restore it.
 
-# F9 Container and API
+# Container and API (#F9)
 
 ## Behavior
 
 Run a non-root, headless application image containing the server, browser assets and shared task-tree renderer. The Compose example supplies an actual identity provider, SQL database, persistent volumes and one configurable application entry point. PostgreSQL, MySQL and MariaDB are supported. Standard commands build, start, stop and validate the application. An interactive API reference exposes generated OpenAPI documentation and authenticated requests. The populated local demo retains its own project and data. Database backups remain an operator task.
 
-# F10 Sprints
+# Sprints (#F10)
 
 ## Behavior
 
 Create and edit sprint title, goal, start date, end date and Planned, Active or Closed status. The configurable default duration is fourteen days. At most one sprint is active per project, and invalid date ranges are rejected. Assign tasks to a sprint or retain them in the backlog without changing their status. Filter task views by sprint and inspect completed task counts. Concurrent sprint changes preserve the original draft and require explicit conflict resolution.
 
-# F11 Dependencies
+# Dependencies (#F11)
 
 ## Behavior
 
-Select prerequisites from tasks in the same project, show their names and indicate blocked work. Reject missing prerequisites and dependency cycles. By default, all immediate prerequisites must be Done before a task enters In Work or Done. Reopening a prerequisite blocks subsequent start/completion transitions while permitting text edits on existing work. Operators can disable transition enforcement while retaining recorded dependencies and cycle checks. History and JSON preserve prerequisite changes.
+Select prerequisites from tasks in the same project, show their names and indicate blocked work. Reject missing prerequisites and dependency cycles. By default, all immediate prerequisites must have a completed status other than Dropped, by default Deployed, before a task enters In Work or such a completed status. Reopening a prerequisite blocks subsequent start/completion transitions while permitting text edits on existing work. Operators can disable transition enforcement while retaining recorded dependencies and cycle checks. History and JSON preserve prerequisite changes.
 
-# F12 Markdown List
+# Markdown List (#F12)
 
 ## Behavior
 
