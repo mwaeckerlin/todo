@@ -78,7 +78,20 @@ export async function browserCases(args) {
   return cases;
 }
 
+// The service embeds frontend/dist when it compiles, so every Rust test needs the built frontend; a fresh checkout builds it first.
+export function frontendBuilt() {
+  if (existsSync('frontend/dist/index.html')) return;
+  // The frontend imports the generated task-tree module, which only the prepare step writes.
+  const prepared = spawnSync('node', ['scripts/prepare-renderer.mjs'], { stdio: 'inherit' });
+  if (prepared.error) throw prepared.error;
+  if (prepared.status !== 0) throw new Error(`Preparing the task-tree module for the frontend build failed with exit code ${prepared.status}.`);
+  const built = spawnSync('npm', ['--prefix', '.', 'run', 'build', '-w', '@mwaeckerlin/todo-ui'], { stdio: 'inherit' });
+  if (built.error) throw built.error;
+  if (built.status !== 0) throw new Error(`The frontend build the Rust tests embed failed with exit code ${built.status}.`);
+}
+
 async function backendCases() {
+  frontendBuilt();
   const discovered = spawnSync('cargo', ['test', '--locked', '--', '--list'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (discovered.status !== 0) throw new Error(`Rust test discovery failed: ${discovered.stderr}`);
   const names = [...discovered.stdout.matchAll(/^(.+): test$/gm)].map(match => match[1]);

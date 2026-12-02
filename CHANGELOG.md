@@ -1,3 +1,7 @@
+- 2026-12-02 **0.1.4**
+  - Hide the empty Border colour and Due date sections of the bubble legend when a workflow draws neither week borders nor due-date shading.
+  - Build the frontend before the renderer and backend tests compile the service, so they also pass in a fresh checkout.
+
 - 2026-12-01 **0.1.3**
   - Resume failed and interrupted tests, then run only the tests that have not yet passed on the final source. Preserve successful results on that source and fail a run whose source changes during execution.
   - Capture the README views from a sample project with fresh volumes, private image references and a free loopback port, preserving the existing demonstration data. A checkout lock prevents competing captures, and failed resource or image discovery or removal makes the capture fail.

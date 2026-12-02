@@ -54,7 +54,9 @@ test('F9 the command line repairs, catches up and resumes a nested journal in ex
     'process.exit(fail.includes(args[2]) ? 1 : 0);'
   ].join('\n'), { mode: 0o755 });
   assert.equal(spawnSync('git', ['init', '-q'], { cwd: repository }).status, 0);
-  writeFileSync(path.join(repository, 'source.txt'), 'one'); writeFileSync(path.join(repository, '.gitignore'), 'cycles/\n');
+  writeFileSync(path.join(repository, 'source.txt'), 'one'); writeFileSync(path.join(repository, '.gitignore'), 'cycles/\nfrontend/dist/\n');
+  // The backend command needs the built frontend the service embeds; this checkout has it already.
+  mkdirSync(path.join(repository, 'frontend', 'dist'), { recursive: true }); writeFileSync(path.join(repository, 'frontend', 'dist', 'index.html'), '');
   const entry = fileURLToPath(new URL('./entry.mjs', import.meta.url));
   const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TODO_TEST_')));
   const cli = (journal, args = [], extra = {}) => {

@@ -255,6 +255,9 @@ test('F4 imported task files use the unchanged original renderer and fonts',asyn
   await login(page);await project(page);const source=await importSource();
   expect((await uploadTaskFile(page,source,'Load','TODO.md',true)).ok()).toBe(true);
   const diagram=tree(page);await expect(diagram.locator('#svg circle').first()).toBeVisible({timeout:60000});await expect(diagram.locator('#svg text').first()).toBeVisible();await expect(diagram.getByRole('heading',{name:'Status',exact:true})).toBeVisible();
+  // The workflow drawing has no week border colours and no due-date shading, so the legend leaves out both sections.
+  for(const name of ['Priority','Size'])await expect(diagram.getByRole('heading',{name,exact:true})).toBeVisible();
+  for(const name of ['Border colour','Due date']){const heading=diagram.locator('aside h2').filter({hasText:new RegExp(`^${name}$`)});await expect(heading).toHaveCount(1);await expect(heading).toBeHidden();}
   const id=new URL(page.url()).searchParams.get('project');const stored=await(await page.request.get(`${appBase}/api/projects/${id}`)).json();
   expect(await diagram.locator('#svg circle:not([data-ring])').count()).toBe(stored.tasks.length);
   const controls=diagram.locator('#svg circle[data-reference]');await expect(controls).toHaveCount(stored.tasks.length);

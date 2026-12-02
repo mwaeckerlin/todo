@@ -38,6 +38,10 @@ function neutral(drawing,named){
     assert.ok(title!==undefined&&start>=open.length&&end>start,'The recorded page has no title and heading.');
     html=html.slice(0,start)+title.replaceAll('&','\\u0026')+html.slice(end);
   }
+  // A legend section without entries is hidden; the Python renderer's styles overrode that hidden state with display: contents.
+  const contents='aside section { display: contents; }\\n',hidden='aside section[hidden] { display: none; }\\n';
+  assert.equal(html.split(contents).length,2,'The recorded page styles no longer hold one legend section rule.');
+  html=html.replace(contents,contents+hidden);
   for(const [name,data] of Object.entries(fonts))[svg,html]=[svg,html].map(text=>text.replaceAll(data,`{{${name}}}`));
   return {svg,html};
 }
