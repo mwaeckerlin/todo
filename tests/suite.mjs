@@ -74,7 +74,14 @@ await locked(journal, process.argv.slice(2), async () => {
     const generation = `${cycle.state.run}-${cycle.state.round}`;
     const extra = { TODO_TEST_PARENT: '1', TODO_TEST_GENERATION: generation, TODO_TEST_PHASE: cycle.state.phase, TODO_TEST_VARIANT: id.startsWith('browser:') ? id.slice('browser:'.length) : 'local' };
     if (['browser:postgres', 'browser:mysql', 'browser:mariadb'].includes(id)) extra.TODO_TEST_IMPORT_REPORT = `artifacts/${id.split(':')[1]}.json`;
-    return command(executable, args, { ...environment, ...extra });
+    const passed = await command(executable, args, { ...environment, ...extra });
+    // The next database variant recreates the application, so a failed browser variant shows its service logs now.
+    if (!passed && id.startsWith('browser:') && started) {
+      const database = id === 'browser:postgres' ? 'database' : id.slice('browser:'.length);
+      const logs = spawnSync('docker', [...compose, 'logs', '--no-color', '--timestamps', '--tail', '300', 'todo', database], { env: environment, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+      console.log(`---- last service logs after the failed ${id} ----\n${logs.stdout ?? ''}${logs.stderr ?? ''}`);
+    }
+    return passed;
   } });
   add('diagrams', 'npm', ['run', 'build:docs', '--', '--check']);
   for (const id of ['docs', 'styles', 'renderer', 'inventory', 'compose', 'audit', 'audit:rust', 'runner']) add(id, 'npm', ['run', `test:${id}`]);

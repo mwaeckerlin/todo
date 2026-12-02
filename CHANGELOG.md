@@ -1,3 +1,6 @@
+- 2026-12-02 **0.1.6**
+  - Print the last 300 log lines of the application and its database into the test output when a browser variant fails, before the next database variant replaces the application container.
+
 - 2026-12-02 **0.1.5**
   - Render the architecture diagrams into `artifacts/docs` during the test suite, so a PlantUML version that draws different bytes no longer changes the committed SVGs while the tests run.
   - Name the files that changed while a test ran, in its failure and when a run is not approved for a source change.
