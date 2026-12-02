@@ -83,6 +83,8 @@ test('F9 the command line repairs, catches up and resumes a nested journal in ex
   run = cli('cycles/edited.json');
   assert.deepEqual([run.status, run.calls], [1, ['a', 'b', 'c', 'd']], run.output);
   assert.notEqual(JSON.parse(readFileSync(path.join(repository, 'cycles/edited.json'))).phase, 'done');
+  // The failed case names the file that changed while it ran.
+  assert.match(JSON.parse(readFileSync(path.join(repository, 'cycles/edited.json'))).attempts.find(attempt => attempt.id === 'rust:b').errors[0], /changed while the test ran: source\.txt;/);
   rmSync(path.join(bin, 'edit'));
 
   // A child journal driven by the parent runner keeps its repaired passes when the parent starts its final generation.

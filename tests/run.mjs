@@ -77,7 +77,7 @@ try{
     if(!await checked('Restore diagnostic image','docker',['load','--input','artifacts/runtime-baseline-image.tar']))throw new Error('The preserved diagnostic image could not load.');
     await checked('Container termination before correction','node',['tests/lifecycle.mjs','mwaeckerlin/todo','diagnostic']);
   }else if(!visualIdentity){
-  await checked('Architecture diagrams','npm',['run','build:docs']);
+  await checked('Architecture diagrams','npm',['run','build:docs','--','--check']);
   await checked('Documentation contracts','npm',['run','test:docs']);
   await checked('Shared design definitions','npm',['run','test:styles']);
   await checked('Task-tree renderer output parity','npm',['run','test:renderer']);

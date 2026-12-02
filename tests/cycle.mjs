@@ -42,6 +42,19 @@ export function sourceTimes() {
   return hash.digest('hex');
 }
 
+/** Every source file of the repository in `directory` with its content hash and modification time. */
+export function sourceState(directory = '.') {
+  return new Map(sourceFiles(directory).map(file => {
+    const full = path.join(directory, file);
+    return [file, existsSync(full) ? `${createHash('sha256').update(readFileSync(full)).digest('hex')} ${statSync(full).mtimeMs}` : '<removed>'];
+  }));
+}
+
+/** The files whose content or modification time differs between two source states, added and removed files included. */
+export function changedFiles(before, after) {
+  return [...new Set([...before.keys(), ...after.keys()])].filter(file => before.get(file) !== after.get(file)).sort();
+}
+
 export function options(args = process.argv.slice(2)) {
   const result = { rest: [] };
   for (let index = 0; index < args.length; index++) {
@@ -60,6 +73,9 @@ export class Cycle {
     this.file = file; this.cases = cases; this.selected = selected; this.source = source;
     this.getSource = arguments.length < 5 ? sourceIdentity : () => source;
     this.getTimes = arguments.length < 5 ? sourceTimes : () => '';
+    this.getState = arguments.length < 5 ? sourceState : () => new Map();
+    // A runner on the real tree compares the file states alone; one built with a fixed source compares the identities it is given.
+    this.statesOnly = arguments.length < 5;
     this.byId = new Map(cases.map(item => [item.id, item])); this.order = [];
     if (!cases.length || this.byId.size !== cases.length || cases.some(item => !item.id || !Array.isArray(item.requires))) throw new Error('Test IDs must be unique and nonempty, with explicit prerequisites.');
     const active = new Set();
@@ -164,10 +180,15 @@ export class Cycle {
       console.log(`${phase} [${this.order.indexOf(id) + 1}/${this.order.length}] ${id}${reason ? ': ' + reason : ''}`);
       const start = Date.now(); let errors = [], result;
       // the files are read before and after the case: a change during it, also one that is undone, takes its pass away
-      const sourceBefore = this.getSource(), timesBefore = this.getTimes();
+      const identities = () => this.statesOnly ? '' : `${this.getSource()} ${this.getTimes()}`;
+      const identityBefore = identities(), stateBefore = this.getState();
       try { result = await item.run(); if (result === false) errors = ['Verification failed; inspect the recorded command output.']; }
       catch (error) { errors = [error.stack ?? error.message]; }
-      if (!errors.length && (this.getSource() !== sourceBefore || this.getTimes() !== timesBefore)) errors = ['The source files changed while the test ran; the pass does not count.'];
+      const changed = changedFiles(stateBefore, this.getState());
+      if (!errors.length && (changed.length || identities() !== identityBefore)) {
+        errors = [`The source files changed while the test ran${changed.length ? `: ${changed.slice(0, 20).join(', ')}` : ''}; the pass does not count.`];
+        console.error(`${id}: ${errors[0]}`);
+      }
       executed.add(id);
       return this.record(id, errors, (Date.now() - start) / 1000, result?.evidence, reason);
     };
@@ -181,7 +202,9 @@ export class Cycle {
     const summary = this.summary();
     if (this.getSource() !== this.source) {
       this.state.phase = 'repair'; this.state.results = {}; this.state.roundComplete = false;
-      this.save(); return { ...this.summary(), approved: false, changedDuringRun: true };
+      this.save();
+      console.error(`The source files changed during this run, so it is not approved: ${JSON.stringify({ ...this.summary(), journal: this.file })}`);
+      return { ...this.summary(), approved: false, changedDuringRun: true };
     }
     if (!summary.pending) {
       this.state.roundComplete = true;

@@ -1,3 +1,7 @@
+- 2026-12-02 **0.1.5**
+  - Render the architecture diagrams into `artifacts/docs` during the test suite, so a PlantUML version that draws different bytes no longer changes the committed SVGs while the tests run.
+  - Name the files that changed while a test ran, in its failure and when a run is not approved for a source change.
+
 - 2026-12-02 **0.1.4**
   - Hide the empty Border colour and Due date sections of the bubble legend when a workflow draws neither week borders nor due-date shading.
   - Build the frontend before the renderer and backend tests compile the service, so they also pass in a fresh checkout.

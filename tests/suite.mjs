@@ -76,7 +76,7 @@ await locked(journal, process.argv.slice(2), async () => {
     if (['browser:postgres', 'browser:mysql', 'browser:mariadb'].includes(id)) extra.TODO_TEST_IMPORT_REPORT = `artifacts/${id.split(':')[1]}.json`;
     return command(executable, args, { ...environment, ...extra });
   } });
-  add('diagrams', 'npm', ['run', 'build:docs']);
+  add('diagrams', 'npm', ['run', 'build:docs', '--', '--check']);
   for (const id of ['docs', 'styles', 'renderer', 'inventory', 'compose', 'audit', 'audit:rust', 'runner']) add(id, 'npm', ['run', `test:${id}`]);
   add('build:app', 'npm', ['run', 'build:app']);
   add('backend', 'npm', ['run', 'test:backend']);
