@@ -1,3 +1,7 @@
+- 2026-12-03 **0.1.8**
+  - Replace `pin-project-lite` 0.2.17, which crates.io yanked and the Rust audit refuses, with 0.2.19.
+  - Let the browser tests wait until the task editor is closed and a context-menu change is shown before their next step.
+
 - 2026-12-03 **0.1.7**
   - Show the bubble view in the README without the empty Border colour and Due date headings.
 
