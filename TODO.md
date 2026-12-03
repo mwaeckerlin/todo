@@ -11,8 +11,6 @@ Outstanding corrections requested on 2026-11-02 remain part of the initial relea
 - ⏳H0 Authentik Access - Direct Sign-In, Profile And Administrator User Management Links #todo-authentik-access
 - ⏳H0 Image Without Python - Task-Tree Renderer In Rust And Frontend Build On nodejs-build #todo-without-python
   - ⬜L0 Legend Branch Entry - The bubble legend lists a transparent «branch of the structure» entry although with the configured workflow every circle has its status fill #todo-legend-branch-entry
-  - ⬜H0 README Bubbles Screenshot - Capture doc/screenshots/bubbles.png again with npm run screenshots:capture, because the 0.1.3 picture still shows the empty Border colour and Due date headings #todo-readme-bubbles-screenshot
-  - ⏳H0 Empty Legend Headings - The bubble legend shows «Border colour» and «Due date» without entries because the legend styles override the hidden state of empty sections; corrected in 0.1.4, its regression test runs in the final test block #todo-empty-legend-headings
 - ⏳H0 Initial Release - Initial public repository, CI/CD, complex sample, browser screenshots and README #todo-initial-release
 - ✅M0 Projects - Project Access, Live Collaboration And Revision History
   - ✅M0 Authentication and Projects - OIDC sign-in, roles, project access and project management #F1

@@ -1,3 +1,6 @@
+- 2026-12-03 **0.1.7**
+  - Show the bubble view in the README without the empty Border colour and Due date headings.
+
 - 2026-12-02 **0.1.6**
   - Print the last 300 log lines of the application and its database into the test output when a browser variant fails, before the next database variant replaces the application container.
 
