@@ -1,3 +1,6 @@
+- 2026-12-04 **0.1.9**
+  - Update `dompurify` 3.4.17 to 3.5.1: `npm audit` reported two high advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j) for versions up to 3.4.18, and that failed the `audit` test of every scheduled run since 2026-12-04 02:26 UTC.
+
 - 2026-12-03 **0.1.8**
   - Replace `pin-project-lite` 0.2.17, which crates.io yanked and the Rust audit refuses, with 0.2.19.
   - Let the browser tests wait until the task editor is closed and a context-menu change is shown before their next step.
