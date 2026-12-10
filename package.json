@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/todo",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "description": "Hierarchical task management with bubbles, boards and permanent edit history",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "prestart:dev": "npm run prepare:renderer",
     "build:docs": "node scripts/diagrams.mjs",
     "prepare:rust": "cargo fetch",
+    "update:rust": "cargo update",
     "fixtures:renderer": "node tests/record-renderer-fixtures.mjs",
     "setup:ui": "npm --prefix . install -w @mwaeckerlin/todo-ui @headlessui/react lucide-react",
     "setup:browsers": "playwright install chromium firefox",
@@ -68,6 +69,7 @@
     "test:runner": "node tests/entry.mjs runner"
   },
   "overrides": {
+    "dompurify": ">=3.5.0",
     "katex": "^0.19.1"
   },
   "devDependencies": {

@@ -1,3 +1,8 @@
+- 2026-12-10 **0.1.10**
+  - Require `dompurify` 3.5.0 or newer as a lower bound in the npm overrides, so a later install cannot resolve a version with the high advisories GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j.
+  - Update `serde_json` 1.0.154 to 1.0.157 for the advisories RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230; `cargo audit` reports no finding.
+  - `npm run update:rust` updates the Rust dependencies.
+
 - 2026-12-04 **0.1.9**
   - Update `dompurify` 3.4.17 to 3.5.1: `npm audit` reported two high advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j) for versions up to 3.4.18, and that failed the `audit` test of every scheduled run since 2026-12-04 02:26 UTC.
 

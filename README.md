@@ -292,6 +292,8 @@ npm run prepare:rust
 npm run build:app
 ```
 
+`npm run update:rust` updates the Rust dependencies in `Cargo.lock` to the newest versions `Cargo.toml` allows; `npm run update:rust -- -p <crate>` updates one crate.
+
 When this checkout is itself a workspace inside another npm project, install its dependencies with `npm --prefix . ci`. Internal frontend builds, checks and dependency audits select this checkout explicitly so they use its own workspaces and lockfile.
 
 The React assets are embedded into the Rust binary at build time. React and its external-store adapter share a bundle to preserve their dependency order. `npm run build` builds the actual Docker deliverable. The frontend stage builds on `mwaeckerlin/nodejs-build`, the Rust stage on `mwaeckerlin/very-base`. The final stage inherits `mwaeckerlin/scratch`; it contains only the application binary with its embedded assets and fonts, runs as the inherited unprivileged user, and contains no shell, Node.js, compiler or package manager.
