@@ -132,6 +132,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--canvas);
 .project-sidebar[hidden] { display:none; }
 .sidebar-heading { display:flex; align-items:center; justify-content:space-between; gap:var(--short); flex:none; }
 .sidebar-heading h1 { display:flex; align-items:center; gap:var(--short); font-size:var(--font-body); }
+.sidebar-heading h1 img { inline-size:var(--control-size); block-size:var(--control-size); object-fit:contain; flex:none; }
 .sidebar-content { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--short); align-content:start; min-inline-size:0; flex:none; }
 .project-sidebar button { display:flex; align-items:center; gap:var(--short); min-inline-size:0; min-block-size:var(--control-size); padding:var(--inset) var(--short); text-align:start; white-space:normal; overflow-wrap:anywhere; }
 .project-sidebar svg,.workspace-heading>button svg { inline-size:var(--font-body); block-size:var(--font-body); flex:none; }

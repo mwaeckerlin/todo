@@ -956,6 +956,15 @@ test('F4 F5 F7 narrow screens retain every view without horizontal scrolling',as
 });
 test('F1 F4 F5 F8 compact workspace, sidebar and recorded project title changes',async({page})=>{
   await page.setViewportSize({width:1440,height:900});await login(page);await project(page);
+  const logoPath = `${appBase}/mrw-todo.png`;
+  const logo = page.locator('.sidebar-heading h1 img');
+  await expect(logo).toHaveAttribute('src', logoPath);
+  await expect(logo).toBeVisible();
+  await expect.poll(() => logo.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', logoPath);
+  const favicon = await page.request.get(`${appOrigin}${logoPath}`);
+  expect(favicon.ok()).toBe(true);
+  expect(favicon.headers()['content-type']).toBe('image/png');
   await seedTasks(page,'# Workspace Document\n\n- ⏳M3 Parent - Keep the Work Visible #parent\n  - ⬜M1 Child - Retain the Child #child');
   const diagram=page.locator('.task-tree-host');await expect(tree(page).getByRole('button',{name:'Bubble Parent',exact:true})).toBeVisible();
   const layout=await page.evaluate(()=>{const main=document.querySelector('main.workspace')!.getBoundingClientRect();const frame=document.querySelector('.task-tree-host')!.getBoundingClientRect();return{main:main.y,top:frame.y,bottom:frame.bottom,height:innerHeight,scroll:document.documentElement.scrollHeight,client:document.documentElement.clientHeight};});

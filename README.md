@@ -4,6 +4,8 @@
 
 TODO gives teams three views of the same task tree: Bubbles for hierarchy, Board for status and List for an indented Markdown outline. Sprints, dependencies and permanent history keep planning and changes in one self-hosted service, with sign-in through Authentik.
 
+The Tasks sidebar heading and browser tab use the 3D MRW logo adapted for TODO.
+
 ![Bubbles](doc/screenshots/bubbles.png)
 
 The screenshots show one sample project in all three views.

@@ -1,3 +1,6 @@
+- 2026-12-15 **0.1.11**
+  - Use the 3D MRW logo adapted for TODO in the sidebar and browser tab.
+
 - 2026-12-10 **0.1.10**
   - Require `dompurify` 3.5.0 or newer as a lower bound in the npm overrides, so a later install cannot resolve a version with the high advisories GHSA-qm7q-q8h9-jg8q and GHSA-hrxw-jjj6-2g2j.
   - Update `serde_json` 1.0.154 to 1.0.157 for the advisories RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and `serde`, `serde_core` and `serde_derive` from the yanked 1.0.229 to 1.0.230; `cargo audit` reports no finding.
