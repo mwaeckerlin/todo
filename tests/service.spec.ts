@@ -739,7 +739,7 @@ test('F4 F5 context properties, filters and archive restoration share persisted 
   const preview = page.getByRole('dialog',{name:'Task preview',exact:true});
   await bubble.hover();
   await expect(preview).toContainText(previewDate);
-  await page.getByRole('tab',{name:'Bubbles',exact:true}).hover();
+  await preview.getByRole('button',{name:'Close preview',exact:true}).click();
   await expect(preview).toBeHidden();
   await bubble.click({button:'right'});
   await expect(page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true})).toBeVisible();

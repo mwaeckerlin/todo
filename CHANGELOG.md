@@ -1,3 +1,6 @@
+- 2026-12-15 **0.1.13**
+  - Close the task preview directly before testing owner changes in the context menu.
+
 - 2026-12-15 **0.1.12**
   - Check the saved due date and owner revisions before reopening the task menu in the browser test.
 
