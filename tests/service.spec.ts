@@ -723,12 +723,31 @@ test('F4 F5 context properties, filters and archive restoration share persisted 
   await expect(bubble).toHaveAttribute('data-status','planned');
   await bubble.click({button:'right'});await page.getByRole('menu').getByRole('combobox',{name:'Priority',exact:true}).selectOption('H');
   await expect(bubble).toHaveAttribute('data-priority','H');
-  await bubble.click({button:'right'});await page.getByRole('menu').getByLabel('Due date',{exact:true}).fill('2026-10-01');
+  const saveFromMenu = async (action: () => Promise<void>) => {
+    const [response] = await Promise.all([taskResponse(page), action()]);
+    expect(response.ok(), await response.text()).toBe(true);
+    const saved = await response.json();
+    await readyTree(page, saved);
+    return saved;
+  };
+  await bubble.click({button:'right'});
+  const dueDate = page.getByRole('menu').getByLabel('Due date',{exact:true});
+  const dated = await saveFromMenu(() => dueDate.fill('2026-10-01'));
+  expect(dated.due_date).toBe('2026-10-01');
   await expect(bubble).toHaveAttribute('fill','#cfc9cb');
-  const previewDate=await page.evaluate(()=>new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date('2026-10-01T12:00:00')));await bubble.hover();await expect(page.getByRole('dialog',{name:'Task preview',exact:true})).toContainText(previewDate);
-  await bubble.click({button:'right'});await page.getByRole('menuitem',{name:'Assign to me',exact:true}).click();
-  // The menu edits the task as it was when the menu opened, so the test opens it again until it shows the saved owner.
-  await expect(async()=>{await bubble.click({button:'right'});if(await page.getByRole('menuitem',{name:'Remove me',exact:true}).isVisible())return;await page.getByRole('button',{name:'Close menu'}).click();throw new Error('The menu still shows the task without its new owner.');}).toPass();
+  const previewDate=await page.evaluate(()=>new Intl.DateTimeFormat(navigator.language,{dateStyle:'short'}).format(new Date('2026-10-01T12:00:00')));
+  const preview = page.getByRole('dialog',{name:'Task preview',exact:true});
+  await bubble.hover();
+  await expect(preview).toContainText(previewDate);
+  await page.getByRole('tab',{name:'Bubbles',exact:true}).hover();
+  await expect(preview).toBeHidden();
+  await bubble.click({button:'right'});
+  await expect(page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true})).toBeVisible();
+  const assignToMe = page.getByRole('menuitem',{name:'Assign to me',exact:true});
+  const assigned = await saveFromMenu(() => assignToMe.click());
+  expect(assigned.owners).toHaveLength(1);
+  await bubble.click({button:'right'});
+  await expect(page.getByRole('menuitem',{name:'Remove me',exact:true})).toBeVisible();
   await page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true}).click();await openFilters(page);await page.getByRole('combobox',{name:'Owner',exact:true}).selectOption({label:'reader'});await expect(bubble).toBeVisible();await bubble.click({button:'right'});await expect(page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true})).toBeChecked();await page.getByRole('menu').getByRole('checkbox',{name:'reader',exact:true}).click();await expect(bubble).toHaveCount(0);
   await openFilters(page);await page.getByRole('combobox',{name:'Owner',exact:true}).selectOption({label:'akadmin'});
   await expect(bubble).toBeVisible();

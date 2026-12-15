@@ -1,3 +1,6 @@
+- 2026-12-15 **0.1.12**
+  - Check the saved due date and owner revisions before reopening the task menu in the browser test.
+
 - 2026-12-15 **0.1.11**
   - Use the 3D MRW logo adapted for TODO in the sidebar and browser tab.
 
