@@ -1,3 +1,6 @@
+- 2026-12-16 **0.1.14**
+  - Enlarge the check mark in the transparent MRW icon for the browser tab and sidebar.
+
 - 2026-12-15 **0.1.13**
   - Close the task preview directly before testing owner changes in the context menu.
 
