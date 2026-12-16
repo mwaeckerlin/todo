@@ -1,3 +1,6 @@
+- 2026-12-16 **0.1.15**
+  - Use more of the transparent MRW icon for the logo and check mark.
+
 - 2026-12-16 **0.1.14**
   - Enlarge the check mark in the transparent MRW icon for the browser tab and sidebar.
 
