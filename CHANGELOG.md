@@ -1,3 +1,6 @@
+- 2026-12-16 **0.1.16**
+  - Keep the close button clickable in the task preview opened by hovering.
+
 - 2026-12-16 **0.1.15**
   - Use more of the transparent MRW icon for the logo and check mark.
 
