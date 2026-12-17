@@ -998,10 +998,14 @@ fn entry_html(a:&App,error:Option<&str>)->Option<String>{
     let file=Assets::get("index.html")?;
     let escape=|text:&str|text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&#39;");
     let metadata=format!("<head><meta name=\"app-base\" content=\"{}\">{}",a.config.base_path,error.map(|error|format!("<meta name=\"auth-error\" content=\"{}\">",escape(error))).unwrap_or_default());
+    let metadata = format!("{metadata}<link rel=\"stylesheet\" href=\"{}/messages.css\">", a.config.base_path);
     Some(String::from_utf8_lossy(&file.data).replacen("<head>",&metadata,1).replace("src=\"./",&format!("src=\"{}/",a.config.base_path)).replace("href=\"./",&format!("href=\"{}/",a.config.base_path)))
 }
 async fn assets(State(a):State<App>,uri:axum::http::Uri)->Response{
     let path=uri.path().trim_start_matches('/');
+    if path == "messages.css" {
+        return ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], mrw_assets::MESSAGE_LAYOUT).into_response();
+    }
     let asset=Assets::get(if path.is_empty(){"index.html"}else{path});
     if path.is_empty() || path=="index.html" { if let Some(html)=entry_html(&a,None) {return ([(header::CONTENT_TYPE,"text/html; charset=utf-8")],html).into_response();} }
     if let Some(file)=asset{let mime=mime_guess::from_path(if path.is_empty(){"index.html"}else{path}).first_or_octet_stream();return ([(header::CONTENT_TYPE,mime.as_ref())],file.data.into_owned()).into_response();}

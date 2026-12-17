@@ -1,3 +1,6 @@
+- 2026-12-17 **0.1.17**
+  - Fit notices to their text using the shared message layout.
+
 - 2026-12-16 **0.1.16**
   - Keep the close button clickable in the task preview opened by hovering.
 

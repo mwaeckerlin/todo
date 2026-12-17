@@ -1115,6 +1115,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "mrw-assets"
+version = "0.1.2"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.2#c55f508be507e36eaa17cdab6de51dba7bbaa1f7"
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2280,7 +2285,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "todo"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2289,6 +2294,7 @@ dependencies = [
  "jsonwebtoken",
  "libm",
  "mime_guess",
+ "mrw-assets",
  "pulldown-cmark",
  "read-fonts",
  "regex",

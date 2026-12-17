@@ -1,10 +1,11 @@
 [package]
 name = "todo"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
+mrw-assets = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.2" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
