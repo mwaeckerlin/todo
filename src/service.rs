@@ -1,6 +1,10 @@
 use axum::{extract::{State, Path, Query, DefaultBodyLimit, ws::{WebSocketUpgrade, Message}}, http::{HeaderMap, StatusCode, header}, response::{IntoResponse, Response, Redirect}, routing::{get, post}, Json, Router};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use jsonwebtoken::{DecodingKey, Validation, Algorithm, decode, decode_header, jwk::JwkSet};
+use base64::Engine;
+use mrw_web::{cookies::read_first as cookie, secrets::{random_token as random, sha256_urlsafe as hash}};
+use mrw_web::markdown::{escape_inline as heading_text, first_level_one_heading as document_heading};
+use mrw_web::response::{ExistingHeaders, SecurityHeaders};
+use mrw_web::sessions::FixedWindowRateLimit;
+use mrw_web::oidc::{Algorithm, Discovery, JwkSet, TokenHeaderError, TokenVerificationError, Validation, challenge, decode_signed_token, discovery_url, provider_http_client, signing_header};
 use sea_orm::{Database, DatabaseConnection, ConnectionTrait, TransactionTrait, Statement, Value, DbBackend, QueryResult};
 use serde::{Serialize, Deserialize};
 use serde_json::{json, Value as JsonValue};
@@ -26,11 +30,9 @@ fn bad(text: impl Into<String>) -> ApiError { ApiError(StatusCode::BAD_REQUEST, 
 fn forbidden() -> ApiError { ApiError(StatusCode::FORBIDDEN, "This operation requires access to the project.".into()) }
 fn missing() -> ApiError { ApiError(StatusCode::NOT_FOUND, "The requested item was not found.".into()) }
 fn conflict() -> ApiError { ApiError(StatusCode::CONFLICT, "Another user saved changes. Your draft is retained; reload the current version before saving.".into()) }
-fn random() -> String { format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple()) }
-fn hash(input: &str) -> String { URL_SAFE_NO_PAD.encode(Sha256::digest(input.as_bytes())) }
 
 #[derive(Clone)]
-pub struct App { db: DatabaseConnection, config: Arc<Config>, client: reqwest::Client, signal: broadcast::Sender<String>, rates:Arc<tokio::sync::Mutex<HashMap<std::net::IpAddr,(std::time::Instant,usize)>>>, renderer:Arc<crate::renderer::Renderer>, project_lock:Arc<tokio::sync::Mutex<()>> }
+pub struct App { db: DatabaseConnection, config: Arc<Config>, client: reqwest::Client, signal: broadcast::Sender<String>, rates:Arc<tokio::sync::Mutex<FixedWindowRateLimit<std::net::IpAddr>>>, renderer:Arc<crate::renderer::Renderer>, project_lock:Arc<tokio::sync::Mutex<()>> }
 struct Config { origin: String, base_path: String, issuer: String, identity_issuer: String, internal_oidc: String, client_id: String, client_secret: String, insecure: bool, ttl: i64, max_bytes: usize, ws_limit: usize, role_claim:String, role_map:HashMap<String,String>, subject_roles:HashMap<String,String>, sprint_days:u32, enforce_dependencies:bool, requests_per_minute:usize, max_tree_depth:usize }
 fn env(name: &str, fallback: &str) -> String { std::env::var(name).unwrap_or_else(|_| fallback.into()) }
 fn render_limit(value:&str)->std::result::Result<u64,String>{
@@ -44,8 +46,11 @@ fn secret(name: &str) -> std::result::Result<String, Box<dyn std::error::Error>>
     Ok(env(name, ""))
 }
 fn sql(backend: DbBackend, query: &str, values: Vec<Value>) -> Statement {
-    let mut index = 0;
-    let query = if backend == DbBackend::Postgres { query.chars().map(|c| if c == '?' { index += 1; format!("${index}") } else { c.to_string() }).collect::<String>() } else { query.into() };
+    let query = if backend == DbBackend::Postgres {
+        mrw_web::database::Dialect::Postgres.sql(query)
+    } else {
+        query.to_owned()
+    };
     Statement::from_sql_and_values(backend, query, values)
 }
 fn stmt<C: ConnectionTrait>(db: &C, q: &str, v: Vec<Value>) -> Statement { sql(db.get_database_backend(), q, v) }
@@ -92,7 +97,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let seed = if db.get_database_backend()==DbBackend::MySql { "INSERT IGNORE INTO configuration (id,data,version) VALUES (?,?,?)" } else { "INSERT INTO configuration (id,data,version) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING" };
     db.execute(stmt(&db,seed,vec!["application".into(),serde_json::to_string(&Settings::default())?.into(),1_i64.into()])).await?;
     let (signal, _) = broadcast::channel(256);
-    let app = App { db, config: Arc::new(config), client: reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build()?, signal, rates:Arc::new(tokio::sync::Mutex::new(HashMap::new())), renderer:Arc::new(crate::renderer::Renderer::new(Duration::from_secs(render_seconds))),project_lock:Arc::new(tokio::sync::Mutex::new(())) };
+    let app = App { db, config: Arc::new(config), client: provider_http_client()?, signal, rates:Arc::new(tokio::sync::Mutex::new(FixedWindowRateLimit::new(Duration::from_secs(60)))), renderer:Arc::new(crate::renderer::Renderer::new(Duration::from_secs(render_seconds))),project_lock:Arc::new(tokio::sync::Mutex::new(())) };
     let routes = Router::new()
         .route("/health", get(health))
         .route("/auth/login", get(login)).route("/auth/callback", get(callback)).route("/auth/logout", post(logout)).route("/auth/provider-logout",get(provider_logout))
@@ -120,14 +125,7 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .layer(axum::middleware::from_fn_with_state(app.clone(),rate_limit))
         .layer(DefaultBodyLimit::max(app.config.max_bytes)).with_state(app);
     let listener = tokio::net::TcpListener::bind(env("LISTEN_ADDRESS", "0.0.0.0:8080")).await?;
-    #[cfg(unix)]
-    let shutdown={
-        let mut terminate=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut interrupt=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        async move{tokio::select!{_ = terminate.recv()=>{},_ = interrupt.recv()=>{}}}
-    };
-    #[cfg(not(unix))]
-    let shutdown=async{if let Err(error)=tokio::signal::ctrl_c().await{tracing::error!(error=%error,"Shutdown signal could not be received");}};
+    let shutdown = mrw_web::shutdown::signal()?;
     tracing::info!(address=%listener.local_addr()?, "Task service ready");
     axum::serve(listener, routes.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await?;
     Ok(())
@@ -135,20 +133,22 @@ pub async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 async fn rate_limit(State(a):State<App>,request:axum::extract::Request,next:axum::middleware::Next)->Response {
     if let Some(peer)=request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>(){
-        let mut rates=a.rates.lock().await;let now=std::time::Instant::now();rates.retain(|_,(start,_)|now.duration_since(*start)<Duration::from_secs(60));
-        let entry=rates.entry(peer.0.ip()).or_insert((now,0));entry.1+=1;
-        if entry.1>a.config.requests_per_minute{return ApiError(StatusCode::TOO_MANY_REQUESTS,"The request limit was reached. Try again shortly.".into()).into_response();}
+        if !a.rates.lock().await.attempt(peer.0.ip(), a.config.requests_per_minute) {
+            return ApiError(StatusCode::TOO_MANY_REQUESTS,"The request limit was reached. Try again shortly.".into()).into_response();
+        }
     }
     next.run(request).await
 }
 
 async fn security_headers(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let mut response = next.run(request).await;
-    for (key, value) in [
-        ("x-content-type-options", "nosniff"), ("x-frame-options", "DENY"), ("referrer-policy", "same-origin"),
-        ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
-        ("cache-control", "no-store"), ("permissions-policy", "camera=(), microphone=(), geolocation=()"),
-    ] { if !response.headers().contains_key(key) { response.headers_mut().insert(key, value.parse().unwrap()); } }
+    use axum::http::HeaderValue;
+    SecurityHeaders {
+        content_security_policy: HeaderValue::from_static("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+        referrer_policy: HeaderValue::from_static("same-origin"),
+        no_store: true,
+        permissions_policy: Some(HeaderValue::from_static("camera=(), microphone=(), geolocation=()")),
+    }.apply(response.headers_mut(), ExistingHeaders::Preserve);
     response
 }
 
@@ -157,13 +157,8 @@ async fn health(State(a): State<App>) -> Result<Json<JsonValue>> {
     a.db.query_one(stmt(&a.db, "SELECT 1", vec![])).await?;
     Ok(Json(json!({"status":"ready"})))
 }
-fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers.get(header::COOKIE)?.to_str().ok()?.split(';').find_map(|part| {
-        let (k,v) = part.trim().split_once('=')?; (k == name).then(|| v.into())
-    })
-}
-fn cookie_value(config: &Config, name: &str, token: &str, seconds: i64) -> String {
-    format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}{}", if config.insecure { "" } else { "; Secure" })
+fn cookie_value(config: &Config, name: &str, token: &str, seconds: i64) -> axum::http::HeaderValue {
+    mrw_web::cookies::http_only(name, token, "/", !config.insecure, "Lax", Some(seconds.into()))
 }
 async fn put_session(a: &App, token: &str, data: JsonValue, ttl: i64) -> Result<()> {
     a.db.execute(stmt(&a.db, "INSERT INTO sessions (id,data,expires) VALUES (?,?,?)", vec![hash(token).into(), data.to_string().into(), (calendar::now_seconds()+ttl).into()])).await?; Ok(())
@@ -245,10 +240,8 @@ fn check_origin(a: &App, headers: &HeaderMap) -> Result<()> {
     if headers.get(header::ORIGIN).and_then(|h| h.to_str().ok()) != Some(&a.config.origin) { return Err(forbidden()); } Ok(())
 }
 
-#[derive(Deserialize)]
-struct Discovery { issuer: String, authorization_endpoint: String, token_endpoint: String, jwks_uri: String, end_session_endpoint: Option<String> }
 async fn discovery(a: &App) -> Result<Discovery> {
-    let url = format!("{}.well-known/openid-configuration", a.config.issuer);
+    let url = discovery_url(&a.config.issuer);
     let d: Discovery = oidc_get(a, &url).await?.json().await.map_err(|_| bad("The identity provider returned an invalid discovery document."))?;
     if d.issuer != a.config.issuer { return Err(bad("The identity provider issuer does not match OIDC_ISSUER.")); }
     for endpoint in [&d.authorization_endpoint, &d.token_endpoint, &d.jwks_uri].into_iter().chain(d.end_session_endpoint.as_ref()) {
@@ -289,10 +282,10 @@ async fn begin_login(a: &App) -> Result<Response> {
     url.query_pairs_mut().extend_pairs([
         ("client_id", a.config.client_id.as_str()), ("response_type","code"), ("scope","openid profile"),
         ("redirect_uri", format!("{}{}/auth/callback",a.config.origin,a.config.base_path).as_str()), ("state",state.as_str()),
-        ("nonce",nonce.as_str()), ("code_challenge",hash(&verifier).as_str()), ("code_challenge_method","S256"),
+        ("nonce",nonce.as_str()), ("code_challenge",challenge(&verifier).as_str()), ("code_challenge_method","S256"),
     ]);
     let mut response = Redirect::to(url.as_str()).into_response();
-    response.headers_mut().insert(header::SET_COOKIE,cookie_value(&a.config,"todo_login",&token,600).parse().unwrap()); Ok(response)
+    response.headers_mut().insert(header::SET_COOKIE,cookie_value(&a.config,"todo_login",&token,600)); Ok(response)
 }
 #[derive(Deserialize)]
 struct Callback { code: Option<String>, state: Option<String>, error: Option<String> }
@@ -305,14 +298,19 @@ fn configured_role(subject:&str,groups:&[String],role_map:&HashMap<String,String
     if !["admin","editor","reader"].contains(&role.as_str()){return Err(ApiError(StatusCode::FORBIDDEN,"No application role is assigned. Contact an administrator.".into()));}Ok(role)
 }
 async fn verify_id(a: &App, d: &Discovery, token: &str) -> Result<Claims> {
-    let header = decode_header(token).map_err(|_| bad("Invalid identity token."))?;
-    if ![Algorithm::RS256,Algorithm::RS384,Algorithm::RS512,Algorithm::ES256,Algorithm::ES384].contains(&header.alg) { return Err(bad("The identity token uses an unsupported signing algorithm.")); }
+    let header = signing_header(token, &[Algorithm::RS256,Algorithm::RS384,Algorithm::RS512,Algorithm::ES256,Algorithm::ES384]).map_err(|error| match error {
+        TokenHeaderError::InvalidHeader(_) => bad("Invalid identity token."),
+        TokenHeaderError::UnsupportedAlgorithm(_) => bad("The identity token uses an unsupported signing algorithm."),
+    })?;
     let keys: JwkSet = oidc_get(a,&d.jwks_uri).await?.json().await.map_err(|_| bad("Invalid identity provider signing keys."))?;
     let key = keys.find(header.kid.as_deref().ok_or_else(|| bad("The identity token has no signing key identifier."))?).ok_or_else(|| bad("The identity token signing key was not found."))?;
     let mut validation = Validation::new(header.alg);
     validation.set_audience(&[a.config.client_id.as_str()]); validation.set_issuer(&[a.config.issuer.as_str()]);
     validation.set_required_spec_claims(&["exp","iss","aud","sub"]);
-    decode::<Claims>(token,&DecodingKey::from_jwk(key).map_err(|_| bad("Invalid signing key."))?,&validation).map(|t|t.claims).map_err(|_| bad("The identity token signature, issuer, audience or expiry is invalid."))
+    decode_signed_token(token, key, &validation).map_err(|error| match error {
+        TokenVerificationError::SigningKey(_) => bad("Invalid signing key."),
+        TokenVerificationError::InvalidToken(_) => bad("The identity token signature, issuer, audience or expiry is invalid."),
+    })
 }
 #[utoipa::path(get, path="/auth/callback", responses((status=303, description="Verified session established"),(status=400,description="Invalid OIDC state, token or nonce")))]
 async fn callback(State(a): State<App>, headers: HeaderMap, Query(q): Query<Callback>) -> Response {
@@ -348,8 +346,8 @@ async fn complete_login(a: &App, headers: &HeaderMap, q: Callback) -> Result<Res
     put_session(&a,&session_token,serde_json::to_value(Session{user,csrf:random(),subject:claims.sub,groups})?,a.config.ttl).await?;
     a.db.execute(stmt(&a.db,"DELETE FROM sessions WHERE expires<?",vec![calendar::now_seconds().into()])).await?;
     let mut response = Redirect::to(&format!("{}/",a.config.base_path)).into_response();
-    response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_session",&session_token,a.config.ttl).parse().unwrap());
-    response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_login","",0).parse().unwrap()); Ok(response)
+    response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_session",&session_token,a.config.ttl));
+    response.headers_mut().append(header::SET_COOKIE,cookie_value(&a.config,"todo_login","",0)); Ok(response)
 }
 #[utoipa::path(post, path="/auth/logout", security(("session"=[])), responses((status=200,description="Session revoked")))]
 async fn logout(State(a): State<App>, headers: HeaderMap) -> Result<Response> {
@@ -358,7 +356,7 @@ async fn logout(State(a): State<App>, headers: HeaderMap) -> Result<Response> {
     a.db.execute(stmt(&a.db,"DELETE FROM sessions WHERE id=?",vec![hash(&token).into()])).await?;
     let _ = a.signal.send("logout".into());
     let mut response = Json(json!({"signed_out":true})).into_response();
-    response.headers_mut().insert(header::SET_COOKIE,cookie_value(&a.config,"todo_session","",0).parse().unwrap()); Ok(response)
+    response.headers_mut().insert(header::SET_COOKIE,cookie_value(&a.config,"todo_session","",0)); Ok(response)
 }
 #[utoipa::path(get,path="/auth/provider-logout",responses((status=303,description="Redirect to the discovered OpenID end-session endpoint")))]
 async fn provider_logout(State(a):State<App>,headers:HeaderMap)->Response{
@@ -390,18 +388,6 @@ async fn users(State(a): State<App>, headers: HeaderMap) -> Result<Json<Vec<Pers
 }
 
 struct Loaded { id: String, name: String, state: ProjectState, version: i64, role: String }
-fn document_heading(preamble:&str)->Option<(std::ops::Range<usize>,String)>{
-    use pulldown_cmark::{Parser,Event,Tag,TagEnd,HeadingLevel};
-    let mut heading=None;let mut title=String::new();
-    for (event,range) in Parser::new(preamble).into_offset_iter(){match event{
-        Event::Start(Tag::Heading{level:HeadingLevel::H1,..})=>heading=Some(range),
-        Event::Text(text)|Event::Code(text) if heading.is_some()=>title.push_str(&text),
-        Event::SoftBreak|Event::HardBreak if heading.is_some()=>title.push(' '),
-        Event::End(TagEnd::Heading(HeadingLevel::H1))=>return heading.map(|range|(range,title.trim().to_owned())),
-        _=>{}
-    }}None
-}
-fn heading_text(name:&str)->String{name.chars().map(|c|if c.is_ascii_punctuation(){format!("\\{c}")}else{c.to_string()}).collect()}
 fn project_metadata(preamble:&str,fallback:&str)->(String,String){
     if let Some((_,title))=document_heading(preamble){return (title,preamble.into());}
     let title=fallback.trim().to_owned();let preamble=format!("# {}\n\n{preamble}",heading_text(&title)).trim_end().to_owned();(title,preamble)
@@ -951,7 +937,7 @@ async fn events(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Quer
             let mut failed=false;
             for row in rows{let Ok(data)=col(&row,"data")else{failed=true;break;};let Ok(e)=serde_json::from_str::<History>(&data)else{failed=true;break;};
                 after=e.sequence;let notice=json!({"sequence":e.sequence,"task_id":e.task_id,"action":e.action}).to_string();
-                if !matches!(tokio::time::timeout(Duration::from_secs(5),socket.send(Message::Text(notice.into()))).await,Ok(Ok(()))){failed=true;break;}
+                if !mrw_web::send_message(&mut socket, Message::Text(notice.into())).await {failed=true;break;}
             }
             if failed{break;}
             tokio::select!{
@@ -994,21 +980,58 @@ async fn diagram(State(a):State<App>,headers:HeaderMap,Path(id):Path<String>,Que
 #[derive(rust_embed::RustEmbed)]
 #[folder="frontend/dist/"]
 struct Assets;
+
+fn startup_text(language: Option<usize>, key: &str) -> String {
+    type Messages = std::collections::BTreeMap<String, String>;
+    static MESSAGES: std::sync::LazyLock<[Messages; 3]> = std::sync::LazyLock::new(|| [
+        include_str!("../frontend/src/locales/de.json"),
+        include_str!("../frontend/src/locales/fr.json"),
+        include_str!("../frontend/src/locales/it.json"),
+    ].map(|json| serde_json::from_str(json).expect("valid application translations")));
+    let text = match key {
+        "app.starting" => "Loading Tasks …",
+        "app.start_failed" => "Tasks could not be loaded.",
+        "ui.view.retry" => "Retry",
+        _ => key,
+    };
+    language.and_then(|index| MESSAGES[index].get(text)).cloned().unwrap_or_else(|| text.to_owned())
+}
+
 fn entry_html(a:&App,error:Option<&str>)->Option<String>{
     let file=Assets::get("index.html")?;
-    let escape=|text:&str|text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;").replace('"',"&quot;").replace('\'',"&#39;");
-    let metadata=format!("<head><meta name=\"app-base\" content=\"{}\">{}",a.config.base_path,error.map(|error|format!("<meta name=\"auth-error\" content=\"{}\">",escape(error))).unwrap_or_default());
-    let metadata = format!("{metadata}<link rel=\"stylesheet\" href=\"{}/messages.css\">", a.config.base_path);
-    Some(String::from_utf8_lossy(&file.data).replacen("<head>",&metadata,1).replace("src=\"./",&format!("src=\"{}/",a.config.base_path)).replace("href=\"./",&format!("href=\"{}/",a.config.base_path)))
+    let base = &a.config.base_path;
+    let metadata=format!("<head><meta name=\"app-base\" content=\"{base}\">{}",error.map(|error|format!("<meta name=\"auth-error\" content=\"{}\">",mrw_web::startup::escape_attribute(error))).unwrap_or_default());
+    let index = String::from_utf8_lossy(&file.data).replacen("<head>", &metadata, 1)
+        .replace("src=\"./", &format!("src=\"{base}/")).replace("href=\"./", &format!("href=\"{base}/"));
+    let (head, bundle) = index.split_once("<script type=\"module\" crossorigin src=\"")?;
+    let (entry, rest) = bundle.split_once("\"></script>")?;
+    let icon = format!("{base}/mrw-todo.png");
+    let panel = mrw_web::startup::Panel {
+        brand: "Tasks",
+        icon: &icon,
+        language_key: "mrw-ui.language",
+        default_language: "en",
+        browser_languages: false,
+        entry,
+        wasm: None,
+    }.render([("en", None), ("de", Some(0)), ("fr", Some(1)), ("it", Some(2))], startup_text);
+    let script = format!("<script type=\"module\" src=\"{base}/boot.js\"></script>");
+    Some(format!("{head}{script}{rest}").replacen("<body>", &format!("<body>{panel}"), 1))
 }
 async fn assets(State(a):State<App>,uri:axum::http::Uri)->Response{
     let path=uri.path().trim_start_matches('/');
-    if path == "messages.css" {
-        return ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], mrw_assets::MESSAGE_LAYOUT).into_response();
+    if let Some(style) = mrw_assets::stylesheet(path) {
+        return ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], style).into_response();
+    }
+    if path == "api-reference.js" {
+        return ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], mrw_web::documentation::SCRIPT).into_response();
+    }
+    if path == "boot.js" {
+        return ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], mrw_web::startup::SCRIPT).into_response();
     }
     let asset=Assets::get(if path.is_empty(){"index.html"}else{path});
     if path.is_empty() || path=="index.html" { if let Some(html)=entry_html(&a,None) {return ([(header::CONTENT_TYPE,"text/html; charset=utf-8")],html).into_response();} }
-    if let Some(file)=asset{let mime=mime_guess::from_path(if path.is_empty(){"index.html"}else{path}).first_or_octet_stream();return ([(header::CONTENT_TYPE,mime.as_ref())],file.data.into_owned()).into_response();}
+    if let Some(file)=asset{return mrw_web::response::asset(if path.is_empty(){"index.html"}else{path},file.data.into_owned());}
     StatusCode::NOT_FOUND.into_response()
 }
 #[derive(OpenApi)]
@@ -1022,7 +1045,16 @@ pub fn openapi()->String{
 }
 async fn api_spec(State(a):State<App>)->Response{let mut spec:JsonValue=serde_json::from_str(&openapi()).unwrap();spec["servers"]=json!([{"url":format!("{}/",a.config.base_path)}]);([(header::CONTENT_TYPE,"application/json")],spec.to_string()).into_response()}
 async fn api_docs(State(a):State<App>)->Response{
-    ([(header::CONTENT_TYPE,"text/html; charset=utf-8")],"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>API Reference</title><link rel=stylesheet href=/api-reference.css><main><h1>Task Management API</h1><p>Generated from the Rust handlers and data types. Sign in to execute requests with the current session.</p><a href=/api/openapi.json download=openapi.json>Download OpenAPI</a><section id=operations></section><h2>Execute Request</h2><form id=request><label>Method<select name=method><option>GET</option><option>POST</option><option>DELETE</option></select></label><label>Path<input name=path value=/api/projects required></label><label>JSON body<textarea name=body>{}</textarea></label><button>Execute</button></form><pre id=result></pre><a href=/>Back to Tasks</a></main><script type=module src=/api-reference.js></script></html>".replace("<meta charset=utf-8>",&format!("<meta charset=utf-8><meta name=app-base content=\"{}\">",a.config.base_path)).replace("href=/",&format!("href={}/",a.config.base_path)).replace("src=/",&format!("src={}/",a.config.base_path))).into_response()
+    let html = mrw_web::documentation::page(mrw_web::documentation::Reference {
+        base: &a.config.base_path,
+        title: "Task Management API",
+        intro: "Generated from the Rust handlers and data types. Sign in to execute requests with the current session.",
+        spec: "api/openapi.json",
+        session: "api/me",
+        initial_path: "/api/projects",
+        back: "Back to Tasks",
+    });
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
 #[cfg(test)]
@@ -1040,7 +1072,7 @@ mod tests {
         ]{db.execute(stmt(&db,query,vec![])).await.unwrap();}
         let (signal,_)=broadcast::channel(8);
         let config=Config{origin:"http://unit.invalid".into(),base_path:String::new(),issuer:"https://identity.invalid/".into(),identity_issuer:"https://identity.invalid/".into(),internal_oidc:String::new(),client_id:"test-client".into(),client_secret:"test-only".into(),insecure:true,ttl:600,max_bytes:1048576,ws_limit:10,role_claim:"groups".into(),role_map:HashMap::from([("test-editor".into(),"editor".into()),("test-admin".into(),"admin".into())]),subject_roles:HashMap::new(),sprint_days:14,enforce_dependencies:true,requests_per_minute:6000,max_tree_depth:64};
-        let app=App{db,config:Arc::new(config),client:reqwest::Client::new(),signal,rates:Arc::new(tokio::sync::Mutex::new(HashMap::new())),renderer:Arc::new(crate::renderer::Renderer::default()),project_lock:Arc::new(tokio::sync::Mutex::new(()))};
+        let app=App{db,config:Arc::new(config),client:reqwest::Client::new(),signal,rates:Arc::new(tokio::sync::Mutex::new(FixedWindowRateLimit::new(Duration::from_secs(60)))),renderer:Arc::new(crate::renderer::Renderer::default()),project_lock:Arc::new(tokio::sync::Mutex::new(()))};
         let developer=crate::settings::Settings::default().roles.into_iter().find(|role|role.id=="editor").unwrap();
         let user=User{id:"actor".into(),username:"editor".into(),role:"editor".into(),roles:vec![developer.id],permissions:developer.permissions,authentik_admin:false};
         app.db.execute(stmt(&app.db,"INSERT INTO people (id,data) VALUES (?,?)",vec![user.id.clone().into(),serde_json::to_string(&user).unwrap().into()])).await.unwrap();

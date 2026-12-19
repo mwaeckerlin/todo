@@ -3,4 +3,4 @@ pub mod markdown;
 pub mod model;
 pub mod settings;
 pub mod service;
-pub mod renderer;
+pub use mrw_tree as renderer;

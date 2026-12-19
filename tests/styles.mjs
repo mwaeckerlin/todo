@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { assetPath } from '../scripts/library-assets.mjs'
 
-const source = await readFile('frontend/src/style.css', 'utf8')
+const assets = assetPath()
+const [source, shared] = await Promise.all([
+  readFile(join(assets, 'workspace.css'), 'utf8'),
+  readFile(join(assets, 'ui-kit.css'), 'utf8'),
+])
 const css = source.replace(/\/\*[\s\S]*?\*\//g, '')
-const root = css.match(/:root\s*\{([^{}]*)\}/)
+const root = css.match(/:root\[data-workspace\]\s*\{([^{}]*)\}/)
 assert.ok(root, 'The stylesheet must define the shared design tokens')
 const rules = css.replace(root[0], '')
 const violations = []
@@ -17,9 +23,10 @@ assert.doesNotMatch(css, /\b\d*\.?\d+px\b/, 'Owned CSS dimensions must remain re
 assert.doesNotMatch(root[1], /(?:^|;)\s*font-size\s*:/, 'The browser root font choice must be retained')
 assert.doesNotMatch(rules, /html\s*\{[^}]*font-size\s*:/, 'The browser root font choice must be retained')
 assert.deepEqual(violations, [], 'Component rules must consume named measurements and semantic colours')
-assert.match(root[1], /--short\s*:\s*calc\(var\(--space\)\s*\/\s*2\)/)
-assert.match(root[1], /--wide\s*:\s*calc\(var\(--space\)\s*\*\s*3\)/)
-assert.match(root[1], /--long\s*:\s*calc\(var\(--space\)\s*\*\s*1\.5\)/)
+for (const spacing of ['short', 'long', 'wide']) {
+  assert.match(shared, new RegExp(`--${spacing}\\s*:`), `The common stylesheet defines --${spacing}`)
+  assert.doesNotMatch(root[1], new RegExp(`--${spacing}\\s*:`), `The workspace inherits --${spacing}`)
+}
 assert.match(root[1], /--font-small\s*:/)
 assert.match(root[1], /--font-body\s*:/)
 assert.match(root[1], /--font-emphasis\s*:/)

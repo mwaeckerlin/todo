@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/todo",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "private": true,
   "description": "Hierarchical task management with bubbles, boards and permanent edit history",
   "license": "MIT",
@@ -52,6 +52,7 @@
     "test:inventory": "node tests/entry.mjs inventory",
     "test:compose": "node tests/entry.mjs compose",
     "test:backend": "node tests/entry.mjs backend",
+    "pretest:frontend": "npm run prepare:renderer",
     "test:frontend": "node tests/entry.mjs frontend",
     "test:renderer": "node tests/entry.mjs renderer",
     "test:image": "node tests/entry.mjs image",
@@ -70,7 +71,8 @@
   },
   "overrides": {
     "dompurify": ">=3.5.0",
-    "katex": "^0.19.1"
+    "katex": "^0.19.1",
+    "vite": "7.3.8"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

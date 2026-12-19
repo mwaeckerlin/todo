@@ -1,16 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useText } from '@mrw/ui/shared-text';
 import { api } from './api';
+import { PlanningPanel } from '@mrw/ui/shared-planning';
 import { useWorkflow } from './Workflow';
 import { dateString, type Sprint, type Task } from './types';
-export function Sprints({project,sprints,tasks,sequence,days,canEdit,onSaved}:{project:string;sprints:Sprint[];tasks:Task[];sequence:number;days:number;canEdit:boolean;onSaved:()=>Promise<void>}){
-  const {status}=useWorkflow();
-  function blank():Sprint{const today=new Date();const end=new Date(today);end.setDate(end.getDate()+days);return{id:'',title:'',goal:'',start_date:dateString(today),end_date:dateString(end),status:'planned'};}
-  const [draft,setDraft]=useState<Sprint>(blank);const [original,setOriginal]=useState(draft);const [baseline,setBaseline]=useState(sequence);const [error,setError]=useState('');const [busy,setBusy]=useState(false);const dirty=JSON.stringify(draft)!==JSON.stringify(original);
-  function start(sprint:Sprint){setDraft(sprint);setOriginal(sprint);setBaseline(sequence);setError('');}
-  useEffect(()=>{if(!draft.id&&!dirty&&sequence!==baseline)setBaseline(sequence);},[sequence,dirty,baseline,draft.id]);
-  return <section className="sprint-planning"><section><h2>Sprints</h2><p>Plan a goal and dates. Moving a task between sprints retains its status and history.</p><ul>{sprints.map(s=>{const ts=tasks.filter(t=>t.sprint_id===s.id&&!t.archived);return <li key={s.id}><strong>{s.title}</strong><span>{s.start_date} – {s.end_date} · {s.status} · {ts.filter(t=>status(t.status)?.completed).length}/{ts.length} done</span><p>{s.goal}</p><button type="button" disabled={busy} onClick={()=>start(s)}>Edit sprint {s.title}</button></li>;})}</ul></section>
-    <form aria-busy={busy} onSubmit={e=>{e.preventDefault();setError('');setBusy(true);api(`/api/projects/${project}/sprints`,{sprint:draft,expected_sequence:baseline}).then(async()=>{await onSaved();start(blank());}).catch(e=>setError(e.message)).finally(()=>setBusy(false));}}><h2>{draft.id?'Edit sprint':'New sprint'}</h2>{error&&<p role="alert">{error}</p>}{(dirty||draft.id)&&sequence!==baseline&&<aside className="notice"><p>The project changed elsewhere. Your sprint draft is retained.</p><button type="button" disabled={busy} onClick={()=>start(sprints.find(s=>s.id===draft.id)??blank())}>Reload current sprint</button></aside>}<fieldset disabled={!canEdit||busy}>
-      <label>Sprint title<input required value={draft.title} onChange={e=>setDraft({...draft,title:e.target.value})}/></label><label>Sprint goal<textarea value={draft.goal} onChange={e=>setDraft({...draft,goal:e.target.value})}/></label><label>Sprint start<input type="date" required value={draft.start_date} onChange={e=>setDraft({...draft,start_date:e.target.value})}/></label><label>Sprint end<input type="date" required value={draft.end_date} onChange={e=>setDraft({...draft,end_date:e.target.value})}/></label><label>Sprint status<select value={draft.status} onChange={e=>setDraft({...draft,status:e.target.value})}><option value="planned">Planned</option><option value="active">Active</option><option value="closed">Closed</option></select></label>
-      <footer><button className="primary">{busy?'Saving':'Save sprint'}</button><button type="button" onClick={()=>start(blank())}>New sprint</button></footer></fieldset></form>
-  </section>;
+
+export function Sprints({ project, sprints, tasks, sequence, days, canEdit, onSaved }: {
+  project: string; sprints: Sprint[]; tasks: Task[]; sequence: number; days: number; canEdit: boolean; onSaved: () => Promise<void>;
+}) {
+  const t = useText();
+  const { status } = useWorkflow();
+  function create(): Sprint {
+    const today = new Date();
+    const end = new Date(today);
+    end.setDate(end.getDate() + days);
+    return { id: '', title: '', goal: '', start_date: dateString(today), end_date: dateString(end), status: 'planned' };
+  }
+
+  return <PlanningPanel entries={sprints} sequence={sequence} editable={canEdit} create={create}
+    labels={{ title: t("Sprints"), intro: t("Plan a goal and dates. Moving a task between sprints retains its status and history."),
+      edit: t("Edit sprint"), create: t("New sprint"), save: t("Save sprint"), changed: t("The project changed elsewhere. Your sprint draft is retained."), reload: t("Reload current sprint") }}
+    describe={sprint => {
+      const included = tasks.filter(task => task.sprint_id === sprint.id && !task.archived);
+      return { metadata: `${sprint.start_date} – ${sprint.end_date} · ${t(sprint.status)} · ${t("{done}/{total} done", { done: included.filter(task => status(task.status)?.completed).length, total: included.length })}`, description: sprint.goal };
+    }}
+    fields={(sprint, change) => [
+      { kind: 'text', label: t("Sprint title"), value: sprint.title, required: true, change: title => change({ title }) },
+      { kind: 'textarea', label: t("Sprint goal"), value: sprint.goal, change: goal => change({ goal }) },
+      { kind: 'date', label: t("Sprint start"), value: sprint.start_date, required: true, change: date => change({ start_date: date ?? '' }) },
+      { kind: 'date', label: t("Sprint end"), value: sprint.end_date, required: true, change: date => change({ end_date: date ?? '' }) },
+      { kind: 'select', label: t("Sprint status"), value: sprint.status, options: [
+        { id: 'planned', title: t("Planned") }, { id: 'active', title: t("Active") }, { id: 'closed', title: t("Closed") },
+      ], change: status => change({ status }) },
+    ]}
+    onSave={async (sprint, baseline) => {
+      await api(`/api/projects/${project}/sprints`, { sprint, expected_sequence: baseline });
+      await onSaved();
+    }}/>;
 }

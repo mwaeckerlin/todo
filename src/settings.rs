@@ -44,13 +44,13 @@ impl Settings {
     pub fn valid(&self) -> std::result::Result<(), String> {
         fn unique(values: impl Iterator<Item=String>) -> bool { let mut seen=std::collections::HashSet::new(); values.into_iter().all(|value|seen.insert(value)) }
         fn identifier(value:&str)->bool { !value.is_empty() && value.len()<=64 && value.bytes().all(|c|c.is_ascii_alphanumeric() || c==b'_' || c==b'-') }
-        fn color(value:&str)->bool { value.len()==7 && value.starts_with('#') && value[1..].bytes().all(|c|c.is_ascii_hexdigit()) }
+        use mrw_assets::color::parse_hex_rgb;
         fn label(value:&str)->bool { value.len()<=128 && !value.chars().any(char::is_control) }
-        if self.statuses.is_empty() || self.statuses.len()>64 || !unique(self.statuses.iter().map(|v|v.id.clone())) || self.statuses.iter().any(|v|!identifier(&v.id) || v.label.trim().is_empty() || !label(&v.label) || !color(&v.color) || v.marker.trim().is_empty() || v.marker.chars().any(|c|c.is_whitespace() || c.is_control()) || v.marker.chars().count()>4) || !unique(self.statuses.iter().map(|v|v.marker.clone())) { return Err("Statuses require unique IDs and Markdown markers, labels and hexadecimal colors.".into()); }
+        if self.statuses.is_empty() || self.statuses.len()>64 || !unique(self.statuses.iter().map(|v|v.id.clone())) || self.statuses.iter().any(|v|!identifier(&v.id) || v.label.trim().is_empty() || !label(&v.label) || parse_hex_rgb(&v.color).is_none() || v.marker.trim().is_empty() || v.marker.chars().any(|c|c.is_whitespace() || c.is_control()) || v.marker.chars().count()>4) || !unique(self.statuses.iter().map(|v|v.marker.clone())) { return Err("Statuses require unique IDs and Markdown markers, labels and hexadecimal colors.".into()); }
         if self.priorities.is_empty() || self.priorities.len()>62 || !unique(self.priorities.iter().map(|v|v.code.clone())) || self.priorities.iter().any(|v|v.code.len()!=1 || !v.code.bytes().all(|c|c.is_ascii_alphanumeric()) || !label(&v.label) || !v.border_width.is_finite() || v.border_width<0.0 || v.border_width>8.0) { return Err("Priorities require unique single letters or digits and border widths between zero and eight.".into()); }
         let available=permissions();
         if self.roles.is_empty() || self.roles.len()>64 || !unique(self.roles.iter().map(|v|v.id.clone())) || self.roles.iter().any(|v|!identifier(&v.id) || v.label.trim().is_empty() || !label(&v.label) || v.groups.iter().any(|g|g.is_empty() || !label(g)) || !unique(v.groups.iter().cloned()) || !unique(v.permissions.iter().cloned()) || v.permissions.iter().any(|p|!available.contains(p))) { return Err("Roles require unique IDs, labels, identity-provider groups and supported CRUD permissions.".into()); }
-        if !color(&self.border_color) { return Err("The border color requires a hexadecimal color.".into()); }
+        if parse_hex_rgb(&self.border_color).is_none() { return Err("The border color requires a hexadecimal color.".into()); }
         Ok(())
     }
 }

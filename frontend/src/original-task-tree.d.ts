@@ -12,3 +12,15 @@ declare module 'react' {
     }
   }
 }
+
+export interface TreePanel {
+  update(state: TreeHostState & { printUrl?: string }): void;
+  dispose(): void;
+}
+export function mountTreePanel(host: HTMLElement, options: {
+  label: string; drawingLabel: string; printLabel: string; emptyPrintLabel: string;
+  retryLabel: string; loadError: string; missingData: string;
+  fetch: (url: string, init?: RequestInit) => Promise<Response>;
+  onEvent: (event: TreeEvent) => void;
+  translate?: (message: string, args?: Readonly<Record<string, string | number>>) => string;
+}): TreePanel;

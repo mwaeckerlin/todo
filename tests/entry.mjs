@@ -64,7 +64,8 @@ export async function browserCases(args) {
         requires: [], definition: browserDefinition(spec, test.projectName),
         run: async () => {
           const output = `artifacts/cycles/browser-${spec.id}-${test.projectName}.json`;
-          const passed = await command('npx', ['playwright', 'test', spec.file, `--project=${test.projectName}`, '--grep', `${spec.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, '--reporter=list,json'], { PLAYWRIGHT_JSON_OUTPUT_FILE: output });
+          const browserOutput = path.join('artifacts', 'browser-evidence', process.env.TODO_TEST_VARIANT ?? 'local', `${spec.id}-${test.projectName}`);
+          const passed = await command('npx', ['playwright', 'test', spec.file, `--project=${test.projectName}`, '--grep', `${spec.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, '--output', browserOutput, '--reporter=list,json'], { PLAYWRIGHT_JSON_OUTPUT_FILE: output });
           const report = JSON.parse(readFileSync(output, 'utf8'));
           if (!passed || report.stats.expected !== 1 || report.stats.unexpected || report.stats.skipped || report.stats.flaky || report.errors?.length) throw new Error(`Browser case did not pass exactly once: ${output}`);
           return { evidence: output };
@@ -80,12 +81,8 @@ export async function browserCases(args) {
 
 // The service embeds frontend/dist when it compiles, so every Rust test needs the built frontend; a fresh checkout builds it first.
 export function frontendBuilt() {
-  if (existsSync('frontend/dist/index.html')) return;
-  // The frontend imports the generated task-tree module, which only the prepare step writes.
-  const prepared = spawnSync('node', ['scripts/prepare-renderer.mjs'], { stdio: 'inherit' });
-  if (prepared.error) throw prepared.error;
-  if (prepared.status !== 0) throw new Error(`Preparing the task-tree module for the frontend build failed with exit code ${prepared.status}.`);
-  const built = spawnSync('npm', ['--prefix', '.', 'run', 'build', '-w', '@mwaeckerlin/todo-ui'], { stdio: 'inherit' });
+  if (existsSync('frontend/dist/index.html') && existsSync('frontend/dist/pkg/mrw_ui.js')) return;
+  const built = spawnSync('node', ['scripts/build-frontend.mjs'], { stdio: 'inherit' });
   if (built.error) throw built.error;
   if (built.status !== 0) throw new Error(`The frontend build the Rust tests embed failed with exit code ${built.status}.`);
 }

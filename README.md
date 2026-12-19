@@ -4,7 +4,7 @@
 
 TODO gives teams three views of the same task tree: Bubbles for hierarchy, Board for status and List for an indented Markdown outline. Sprints, dependencies and permanent history keep planning and changes in one self-hosted service, with sign-in through Authentik.
 
-The Tasks sidebar heading and browser tab use the 3D MRW logo adapted for TODO.
+The Tasks header and browser tab use the 3D MRW logo adapted for TODO.
 
 ![Bubbles](doc/screenshots/bubbles.png)
 
@@ -20,6 +20,10 @@ The screenshots show one sample project in all three views.
 
 [Features](FEATURES.md) · [Tests](TESTS.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md)
 
+The account menu offers English, German, French and Italian. ToDo opens in English until you choose a language. The browser remembers your choice. Project names, tasks and administrator-defined workflow labels keep their stored wording.
+
+The shared startup page uses the same language and offers a retry if the browser cannot load the application. A saved link opens an available project view when your account lacks access to its requested view.
+
 ## Use
 
 ### Planning overview
@@ -34,7 +38,7 @@ Trello import and synchronisation, comments, attachments, WIP limits and notific
 
 ### Task views
 
-Sign in through Authentik, then create a project, add tasks or load a `TODO.md` file. The **Bubbles**, **Board**, **List**, **Sprints**, **History** and **Members** tabs share the same data. The left sidebar contains project selection, actions, search, filters, account controls and the API reference. On small screens, **Expand sidebar** opens it.
+Opening TODO without an active session takes you directly to Authentik. Once signed in, create a project, add tasks or load a `TODO.md` file. The header links to **Bubbles**, **Board**, **List**, **Sprints**, **History** and **Members**. The left sidebar contains project selection, actions, search and filters. Open the account menu for settings and the API reference. On small screens, **Expand sidebar** opens the sidebar.
 
 The first level-one heading before the task list supplies the project name in project selection, the breadcrumb and the browser tab. **Rename** updates that heading and records the change in History. Load requires a Markdown document heading or a JSON project title. The legacy project import API retains the current name for a heading-free document, or adopts the exported JSON name. A document heading takes precedence over an obsolete JSON name.
 
@@ -330,9 +334,9 @@ The full MySQL SHA-256 password exchange requires TLS. The local matrix uses `ss
 
 ### Rendering and live updates
 
-The bubble drawing and standalone HTML use the same `task-tree-view` custom element, including packing, curved parent labels, colours, fonts, borders, legends and navigation. React imports that exact element directly. The renderer in `src/renderer/` measures labels with the bundled Noto Sans fonts, which the executable embeds; `renderer/fonts/LICENSE` carries their SIL Open Font License. The browser bridge adds editing gestures. Every fitted SVG label remains in the shared HTML element, including small leaves. Enlarging the browser increases the detail visible in this complete vector text. Rust verifies project access for every diagram request. `todo --render` reads the diagram input as JSON on standard input and writes the SVG and HTML as JSON to standard output. The service draws one tree at a time; a drawing that takes longer than `RENDER_SECONDS` stops and the request answers 503 with that limit named. Tasks that cannot be drawn as stored, such as a status the workflow no longer defines, answer 422 with the reason; a renderer fault answers 500. The service keeps the eight most recent drawings in memory. Each holds one SVG and one HTML, and each HTML embeds both font files as base64, about 1.31MB, so a full cache holds about 10.5MB of font data plus the eight drawn task trees.
+The bubble drawing and standalone HTML use the same `task-tree-view` custom element, including packing, curved parent labels, colours, fonts, borders, legends and navigation. React imports that element from `mrw-tree`. The renderer in `mrw-tree` measures labels with the bundled Noto Sans fonts, which the executable embeds. The library includes the fonts' SIL Open Font License. The browser bridge adds editing gestures. Every fitted SVG label remains in the shared HTML element, including small leaves. Enlarging the browser increases the detail visible in this complete vector text. Rust verifies project access for every diagram request. `todo --render` reads the diagram input as JSON on standard input and writes the SVG and HTML as JSON to standard output. The service draws one tree at a time. A drawing that takes longer than `RENDER_SECONDS` stops and the request answers 503 with that limit named. Tasks that cannot be drawn as stored, such as a status the workflow no longer defines, answer 422 with the reason. A renderer fault answers 500. The service keeps the eight most recent drawings in memory. Each holds one SVG and one HTML, and each HTML embeds both font files as base64, about 1.31MB, so a full cache holds about 10.5MB of font data plus the eight drawn task trees.
 
-`npm run prepare:renderer` writes the custom element module for React from `renderer/task-tree-element.js` and the browser bridge. Build and local-start commands run this preparation automatically; a fresh clone requires no other checkout. `npm run test:renderer` compares the complete SVG and HTML of every recorded drawing in `tests/fixtures/renderer/` byte for byte with the renderer's output. The browser module has no independent drawing implementation.
+`npm run prepare:renderer` generates the React module from the custom element and browser bridge in `mrw-tree`. `npm run build:app` also compiles the navigation in `mrw-ui` to WebAssembly before the Rust service embeds the frontend. Cargo resolves the shared dependencies from this checkout. `npm run test:renderer` compares the SVG and HTML of every recorded drawing in `tests/fixtures/renderer/` and checks the embedded font bytes against the recorded SHA-256 hashes.
 
 Live updates preserve the open popup, draft, focus, cursor, text selection, diagram level and zoom, and scroll positions. The shared diagram element stays mounted across view switches while its task elements update. Unchanged circles and labels retain their DOM identity. Task and sprint drafts retain their saved baseline even before typing; **Reload current version** or **Reload current sprint** explicitly replaces a conflicting draft. A stale save preserves the text and reports the conflict. Task conflict and validation messages occupy their own row above the form, keeping editor mode controls reachable.
 

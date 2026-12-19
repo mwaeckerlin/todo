@@ -14,6 +14,7 @@ jobs:
     uses: mwaeckerlin/scratch/.github/workflows/docker-image.yml@master
     with:
       test: npm run test:ci
+      test-evidence: artifacts/browser-evidence/**/browser-diagnostics.jsonl
       free-disk: true
     permissions:
       actions: write

@@ -1,6 +1,7 @@
 import { createServer } from 'node:net';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { Cycle, options } from './cycle.mjs';
 import { command, locked } from './entry.mjs';
 import { testEnvironment } from './environment.mjs';
@@ -93,9 +94,10 @@ await locked(journal, process.argv.slice(2), async () => {
   add('archive:load', 'npm', ['run', 'image:load'], ['archive:save']);
   add('archive:reject', 'npm', ['run', 'test:archive'], ['archive:save']);
   add('lifecycle', 'npm', ['run', 'test:lifecycle'], ['build:image']);
+  const browserFilter = selected.rest.length ? createHash('sha256').update(JSON.stringify(selected.rest)).digest('hex').slice(0, 16) : null;
   for (const variant of ['postgres', 'mysql', 'mariadb']) {
-    // A selection such as `--grep <title>` reaches the browser cases and keeps a journal of its own beside the complete inventory.
-    const selection = selected.rest.length ? ['--', ...selected.rest, '--journal', `artifacts/cycles/e2e-${variant}-selection.json`] : [];
+    // Each browser filter changes the inventory that the child journal stores.
+    const selection = browserFilter ? ['--', ...selected.rest, '--journal', `${journal}.e2e-${variant}-${browserFilter}.json`] : [];
     add(`browser:${variant}`, 'npm', ['run', 'test:e2e', ...selection], ['build:image', 'compose'], () => setup(variant));
     add(`persistence:${variant}`, 'node', ['tests/persistence.mjs'], [`browser:${variant}`], async () => {
       await fixture('persistence', variant);

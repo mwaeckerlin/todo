@@ -1,13 +1,28 @@
 //! The renderer draws every recorded task tree byte for byte like the first renderer did.
 use base64::Engine;
-use std::path::Path;
+use sha2::{Digest, Sha256};
 
-/// The fixtures abbreviate the embedded fonts; this restores the complete output.
-fn expand(text: &str) -> String {
-    ["NotoSans-Regular.ttf", "NotoSans-Bold.ttf"].iter().fold(text.to_owned(), |text, name| {
-        let data = std::fs::read(Path::new("renderer/fonts").join(name)).expect("the bundled font exists");
-        text.replace(&format!("{{{{{name}}}}}"), &base64::engine::general_purpose::STANDARD.encode(data))
-    })
+/// Compares embedded fonts with hashes of the original font bytes recorded by the fixtures.
+fn font_digests(mut text: &str, fixture: bool) -> String {
+    const URL: &str = "data:font/ttf;base64,";
+    let mut drawing = String::new();
+    while let Some((before, payload)) = text.split_once(URL) {
+        let (encoded, after) = payload.split_once(')').expect("a complete CSS font URL");
+        drawing.push_str(before);
+        drawing.push_str(URL);
+        match (fixture, encoded) {
+            (true, "{{NotoSans-Regular.ttf}}") => drawing.push_str("89c3c497f618fdaa0b2d1e98fef93582f28c71debd2c4a8cdf41f190ced2909d"),
+            (true, "{{NotoSans-Bold.ttf}}") => drawing.push_str("e83493c945848ecd4a9ad0f6d19164541a0d3e23a9c952304a00a46e00272ac5"),
+            _ => {
+                let font = base64::engine::general_purpose::STANDARD.decode(encoded).expect("base64 font bytes");
+                drawing.push_str(&format!("{:x}", Sha256::digest(font)));
+            }
+        }
+        drawing.push(')');
+        text = after;
+    }
+    drawing.push_str(text);
+    drawing
 }
 
 fn difference(name: &str, format: &str, actual: &str, expected: &str) -> Option<String> {
@@ -33,7 +48,8 @@ fn f4_f9_every_recorded_task_tree_renders_like_the_original_renderer() {
         match todo::renderer::render(&record["input"]) {
             Ok(drawing) => {
                 for (format, actual) in [("svg", &drawing.svg), ("html", &drawing.html)] {
-                    failures.extend(difference(name, format, actual, &expand(record[format].as_str().expect("a recorded drawing"))));
+                    let expected = record[format].as_str().expect("a recorded drawing");
+                    failures.extend(difference(name, format, &font_digests(actual, false), &font_digests(expected, true)));
                 }
             }
             Err(error) => failures.push(format!("{name} could not be drawn: {error}")),

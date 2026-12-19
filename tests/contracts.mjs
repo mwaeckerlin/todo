@@ -47,9 +47,20 @@ for (const [file, source] of Object.entries(specification)) for (const [kind, la
   }
 }
 for (const expected of ['FEATURES.md statuses', 'FEATURES.md priorities', 'README.md statuses', 'README.md roles', 'TODO.md statuses', 'TODO.md roles']) assert.ok(listed[expected], `${expected.replace(' ', ' no longer lists the default ')}`);
+const translations = await Promise.all(['de', 'fr', 'it'].map(async language => [language, JSON.parse(await read(`frontend/src/locales/${language}.json`))]));
+const [reference] = translations.map(([, dictionary]) => Object.keys(dictionary).sort());
+assert.ok(reference.length > 0);
+const placeholders = text => [...text.matchAll(/\{([a-zA-Z]\w*)\}/g)].map(match => match[1]).sort();
+for (const [language, dictionary] of translations) {
+  assert.deepEqual(Object.keys(dictionary).sort(), reference, language);
+  for (const [message, translation] of Object.entries(dictionary)) {
+    assert.ok(translation.trim(), `${language}: ${message}`);
+    assert.deepEqual(placeholders(translation), placeholders(message), `${language}: ${message}`);
+    if (language === 'de') assert.doesNotMatch(translation, /ß/, message);
+  }
+}
 const editor = await read('frontend/src/Editor.tsx');
-const dateField = (await read('frontend/src/DateInput.tsx')).match(/data-field="([^"]+)"/)[1];
-const editorFields = [...editor.matchAll(/data-field="([^"]+)"|<DateInput\b|<TaskSelection label="([^"]+)"/g)].map(m => m[1] ?? m[2] ?? dateField);
+const editorFields = [...editor.matchAll(/\bkind:\s*'[^']+',\s*label:\s*t\((["'])(.*?)\1\)/g)].map(field => field[2]);
 const tableFields = [...specification['FEATURES.md'].matchAll(/^\| (\d+) \| ([^|]+?) \|/gm)].filter(m => m[1] !== 'Position').map(m => m[2]);
 assert.deepEqual(tableFields, editorFields, 'FEATURES.md lists other task editor fields than frontend/src/Editor.tsx');
 const restorable = (await read('frontend/src/types.ts')).match(/taskFields = \[([^\]]+)\]/)[1].match(/[\w]+/g);

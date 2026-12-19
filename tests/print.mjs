@@ -1,3 +1,4 @@
+import { openView } from './main-navigation.mjs';
 import {chromium,expect} from '@playwright/test';
 import {readFile,writeFile,mkdir} from 'node:fs/promises';
 const label=process.argv[2]??'final';if(!/^[a-z0-9-]+$/.test(label))throw new Error('Invalid print report label.');
@@ -6,11 +7,11 @@ const browser=await chromium.launch({headless:true});const failures=[];const mea
 try{
   const context=await browser.newContext({storageState:'artifacts/visual-session.json'});const page=await context.newPage();
   await page.goto(url);await expect(page.getByRole('button',{name:'Add task',exact:true})).toBeVisible();
-  await page.getByRole('tab',{name:'Board',exact:true}).click();
+  await openView(page, 'Board');
   const title=page.locator('.task-card .card-title').first();await expect(title).toHaveText('Delivery updated');
   await page.emulateMedia({media:'print'});
   measurements.board=await title.isVisible();if(!measurements.board)failures.push('The printed board hides the task title.');
-  await page.emulateMedia({media:'screen'});await page.getByRole('tab',{name:'History',exact:true}).click();
+  await page.emulateMedia({media:'screen'});await openView(page, 'History');
   const revisions=page.locator('.history-list > li > button');await expect(revisions.first()).toBeVisible();
   const screen=await revisions.allTextContents();if(!screen.some(text=>text.includes('Delivery updated')))throw new Error('The print fixture has no populated edit history.');
   await page.emulateMedia({media:'print'});

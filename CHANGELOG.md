@@ -1,3 +1,11 @@
+- 2026-12-20 **0.1.18**
+  - Use the shared navigation, notices and interface components. Keep project selection, filters and project actions in the sidebar.
+  - Offer English, German, French and Italian through the shared account menu.
+  - Open an available project view when an account lacks access to a saved settings link.
+  - Show the shared startup panel while the browser loads the application and translate task move announcements.
+  - Open Authentik directly when no session is active and show the provider's error when sign-in fails.
+  - Update Vite and semver to their patched releases for CVE-2026-140097 and CVE-2026-137201.
+
 - 2026-12-17 **0.1.17**
   - Fit notices to their text using the shared message layout.
 

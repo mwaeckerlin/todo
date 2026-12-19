@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-export default defineConfig({ base: './', plugins: [react()], build: { sourcemap: false, rollupOptions:{output:{onlyExplicitManualChunks:true,manualChunks(id){
+export default defineConfig({ base: './', resolve: { preserveSymlinks: true, dedupe: ['react', 'react-dom'] }, plugins: [react()], build: { sourcemap: false, rollupOptions:{output:{onlyExplicitManualChunks:true,manualChunks(id){
   if(!id.includes('node_modules'))return;
   if(id.includes('/katex/'))return 'math-renderer';
   if(/\/@(?:codemirror\/(?:state|view|commands|language|autocomplete|search|lint)|lezer\/(?:common|lr|highlight))\//.test(id))return 'code-editor';

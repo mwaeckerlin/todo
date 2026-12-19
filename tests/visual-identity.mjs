@@ -1,3 +1,4 @@
+import { openView } from './main-navigation.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -71,7 +72,7 @@ async function capturePage(context, page, base, out) {
     await (await pending).saveAs(path.join(out, `export.${extension}`));
   }
   for (const view of views) {
-    await page.getByRole('tab', { name: view, exact: true }).click();
+    await openView(page, view);
     if (view === 'Bubbles') { await page.locator('.task-tree-host #svg circle').first().waitFor({ state: 'visible' }); await settled(page); }
     if (view === 'Board') await page.getByTestId('task-card').first().waitFor({ state: 'visible' });
     if (view === 'List') await page.locator('.list-row').first().waitFor({ state: 'visible' });

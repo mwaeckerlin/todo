@@ -1,6 +1,7 @@
 node_modules/
 frontend/src/original-task-tree.js
 target/
+frontend/public/pkg/
 frontend/dist/
 *.tsbuildinfo
 artifacts/

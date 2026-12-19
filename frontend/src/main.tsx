@@ -1,39 +1,53 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { MessageProvider, headerLanguage, useText } from '@mrw/ui/shared-text';
+import { appLanguage, messages, type Language } from './language';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { CircleDot, Columns3, ListTree, CalendarRange, History as HistoryIcon, Users, PanelLeftClose, PanelLeftOpen, Plus, Pencil, Trash2, Upload, FileJson, FileText, LogOut, Settings as SettingsIcon, UserRound, UsersRound, type LucideIcon } from 'lucide-react';
-import { api, setCsrf, download, clearSession, sessionFetch, appPath, ApiError } from './api';
-import { Bubbles } from './Bubbles';
-import { BoardCard } from './BoardCard';
+import { Plus, Pencil, Trash2, Upload, FileJson, FileText } from 'lucide-react';
+import { webSocketUrl } from '@mrw/ui/browser-socket';
+import { Breadcrumbs, ContextActions, ContextFields, MountedViewPane, narrowWorkspace, SessionEntry, SharedHeader, ViewPane, Workspace, WorkspaceAssignments, WorkspaceButton, WorkspaceDialog, WorkspaceEmpty, WorkspaceExport, WorkspaceFilePicker, WorkspaceFilters, WorkspaceMessage, WorkspaceSelect, WorkspaceToolbar } from '@mrw/ui/shared-workspace';
+import { api, setCsrf, download, clearSession, sessionFetch, appPath, ApiError, SessionEnded } from './api';
+import { useTree } from './diagram';
+import { TaskBoard } from './board';
 import { Editor } from './Editor';
-import { DateInput } from './DateInput';
+import { EditorField } from '@mrw/ui/shared-editor';
+import { DateField } from '@mrw/ui/shared-fields';
 import { History } from './History';
 import { Sprints } from './Sprints';
 import { TaskList } from './TaskList';
 import { TaskPreviews } from './TaskPreview';
-import { Workflow, WorkflowStyles, workflowStatus } from './Workflow';
+import { Workflow, workflowStatus } from './Workflow';
 import { Settings } from './Settings';
 import { exportPicture } from './exports';
 import { blank, descendants, dateString, userLabel, type Project, type Task, type User, type Person, type Sprint } from './types';
-import './style.css';
 
-const viewIcons:Record<string,LucideIcon>={Bubbles:CircleDot,Board:Columns3,List:ListTree,Sprints:CalendarRange,History:HistoryIcon,Members:Users,Settings:SettingsIcon};
+const views = { Bubbles: 'overview', Board: 'layers', List: 'list', Sprints: 'calendar', History: 'history', Members: 'account', Settings: 'settings' } as const;
+type View = keyof typeof views;
+const defaultView: View = 'Bubbles';
+const viewHref = (view: View) => `#${view.toLowerCase()}`;
+const hashView = () => location.hash ? (Object.keys(views) as View[]).find(view => location.hash === viewHref(view)) : defaultView;
+
 const authenticationError=document.querySelector<HTMLMetaElement>('meta[name="auth-error"]')?.content??'';
 interface SessionInfo {user:User;csrf_token:string;configuration:Workflow;authentik:{profile:string;users:string|null};settings:{sprint_days:number};session_expires_at:number;server_time:number}
-function App(){
+function TreeHost({ hidden, language, ...options }: Parameters<typeof useTree>[0] & { hidden: boolean; language: Language }) {
+  const panel = useTree(options);
+  return <MountedViewPane {...panel} identity={panel.identity + ":" + language} hidden={hidden}/>;
+}
+function App({ language, changeLanguage }: { language: Language; changeLanguage: (value: string) => void }) {
+  const t = useText();
   const [configuration,setConfiguration]=useState<Workflow|null>(null);const [authentik,setAuthentik]=useState<{profile:string;users:string|null}|null>(null);
   const statuses=configuration?.statuses.map(item=>item.id)??[];const statusNames=Object.fromEntries(configuration?.statuses.map(item=>[item.id,item.label])??[]);
   const [identity,setIdentity]=useState<User|null|undefined>(undefined);const [projects,setProjects]=useState<Project[]>([]);const [project,setProject]=useState(new URLSearchParams(location.search).get('project')??'');
-  const [tasks,setTasks]=useState<Task[]>([]);const [users,setUsers]=useState<Person[]>([]);const [tab,setTab]=useState('Bubbles');const [focus,setFocus]=useState<string|null>(null);const [editing,setEditing]=useState<{task:Task;titleOnly?:boolean}|null>(null);
+  const [tasks,setTasks]=useState<Task[]>([]);const [users,setUsers]=useState<Person[]>([]);const [tab,setTab]=useState<View>(()=>hashView()??defaultView);const [focus,setFocus]=useState<string|null>(null);const [editing,setEditing]=useState<{task:Task;titleOnly?:boolean}|null>(null);
   const [error,setError]=useState('');const [notice,setNotice]=useState('');const [connected,setConnected]=useState(false);const [tick,setTick]=useState(0);const [search,setSearch]=useState('');const [owner,setOwner]=useState('');const [priority,setPriority]=useState('');const [status,setStatus]=useState('');const [due,setDue]=useState('');const [archived,setArchived]=useState(false);
   const [newProject,setNewProject]=useState(false);const [deleting,setDeleting]=useState(false);const [renaming,setRenaming]=useState(false);const [newName,setNewName]=useState('');const [context,setContext]=useState<{task:Task;x:number;y:number}|null>(null);const [scope,setScope]=useState('all');const [members,setMembers]=useState<Record<string,string>>({});const [membersProject,setMembersProject]=useState('');const [membersSequence,setMembersSequence]=useState(0);
   const [sprints,setSprints]=useState<Sprint[]>([]);const [sprintFilter,setSprintFilter]=useState('');const [sprintDays,setSprintDays]=useState(14);
-  const [sidebarOpen,setSidebarOpen]=useState(()=>!matchMedia('(max-width:48rem)').matches);const [importBusy,setImportBusy]=useState(false);
+  const [sidebarOpen,setSidebarOpen]=useState(()=>!narrowWorkspace().matches);const [importBusy,setImportBusy]=useState(false);
   const [navigation,setNavigation]=useState(0);
   const [projectSequence,setProjectSequence]=useState(0);const [projectError,setProjectError]=useState('');const [projectBusy,setProjectBusy]=useState(false);
   const upload=useRef<HTMLInputElement>(null);const uploadTarget=useRef<Record<string,number>>({});
   const latest=useRef({project:'',sequence:0});const selectedProject=useRef(project);selectedProject.current=project;
-  const menu=useRef<HTMLDivElement>(null);const projectDialog=useRef<HTMLDialogElement>(null);const active=projects.find(p=>p.id===project);const allows=(permission:string)=>!!identity?.permissions.includes(permission);const canEdit=!!active&&allows('tasks.update');
+  const active=projects.find(p=>p.id===project);const allows=(permission:string)=>!!identity?.permissions.includes(permission);const canEdit=!!active&&allows('tasks.update');
   const documentTitle=active?.name??'';
   const canConfigure=allows('configuration.read')||allows('administration.update');
   useEffect(()=>{
@@ -57,7 +71,7 @@ function App(){
     async function connect(){
       if(disposed||!navigator.onLine)return;
       try{const me=await api<SessionInfo>('/api/me');if(disposed)return;clearTimeout(expiry);expiry=setTimeout(()=>clearSession(),Math.max(0,me.session_expires_at-me.server_time));
-        const url=new URL(appPath('/api/session/events'),location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';const current=new WebSocket(url);socket=current;
+        const current=new WebSocket(webSocketUrl(appPath('/api/session/events')));socket=current;
         current.onmessage=event=>{const message=JSON.parse(event.data);if(message.configuration)void api<SessionInfo>('/api/me').then(value=>{if(!disposed){setConfiguration(value.configuration);setAuthentik(value.authentik);setIdentity(old=>old&&JSON.stringify(old)!==JSON.stringify(value.user)?value.user:old);}}).catch(error=>setError(error.message));};
         current.onclose=event=>{if(disposed||socket!==current)return;socket=undefined;if(event.code===4001||event.code===4003){clearSession();return;}retry=setTimeout(()=>void connect(),1000);};
       }catch{if(!disposed)retry=setTimeout(()=>void connect(),1000);}
@@ -70,8 +84,33 @@ function App(){
     return()=>{disposed=true;clearTimeout(retry);clearTimeout(expiry);socket?.close();window.removeEventListener('online',resume);window.removeEventListener('focus',check);window.removeEventListener('pagehide',pageHidden);window.removeEventListener('pageshow',pageShown);document.removeEventListener('visibilitychange',check);};
   },[identity]);
   const refresh=useCallback(async()=>{if(!project)return;const p=await api<Project&{tasks:Task[];sprints:Sprint[];members:Record<string,string>;preamble?:string}>(`/api/projects/${project}`).catch(async(error)=>{if(error instanceof ApiError&&error.status===404&&selectedProject.current===project){setTasks([]);setSprints([]);setMembers({});setEditing(null);setContext(null);setFocus(null);setProject('');setProjects(await api<Project[]>('/api/projects'));setError('This project was deleted. Select another project.');return null;}throw error;});if(!p)return;if(selectedProject.current!==project||(latest.current.project===project&&p.sequence<latest.current.sequence))return;latest.current={project,sequence:p.sequence};setTasks(p.tasks);setSprints(p.sprints);setMembers(p.members);setMembersProject(p.id);setMembersSequence(p.sequence);setProjects(old=>old.map(v=>v.id===p.id?p:v));setTick(t=>t+1);},[project]);
-  useEffect(()=>{if(authenticationError){setIdentity(null);return;}api<SessionInfo>('/api/me').then(async me=>{setCsrf(me.csrf_token);setConfiguration(me.configuration);setAuthentik(me.authentik);setIdentity(me.user);setSprintDays(me.settings.sprint_days);const grants=me.user.permissions;const [ps,us]=await Promise.all([grants.includes('projects.read')?api<Project[]>('/api/projects'):Promise.resolve([]),grants.includes('tasks.read')||grants.includes('user-management.read')?api<Person[]>('/api/users'):Promise.resolve([])]);setProjects(ps);setUsers(us);setProject(old=>ps.some(p=>p.id===old)?old:ps[0]?.id??'');if(!grants.includes('tasks.read'))setTab(grants.includes('configuration.read')||grants.includes('administration.update')?'Settings':'Members');}).catch(error=>{setIdentity(null);if(error instanceof ApiError&&error.status===401)location.replace(appPath('/auth/login'));else setError(error.message);});},[]);
-  useEffect(()=>{document.title=active?.name??'Tasks';},[active?.name]);
+  useEffect(() => {
+    if (authenticationError) {
+      setIdentity(null);
+      return;
+    }
+    api<SessionInfo>('/api/me').then(async me => {
+      setCsrf(me.csrf_token);
+      setConfiguration(me.configuration);
+      setAuthentik(me.authentik);
+      setIdentity(me.user);
+      setSprintDays(me.settings.sprint_days);
+      const grants = me.user.permissions;
+      const [ps, us] = await Promise.all([
+        grants.includes('projects.read') ? api<Project[]>('/api/projects') : Promise.resolve([]),
+        grants.includes('tasks.read') || grants.includes('user-management.read') ? api<Person[]>('/api/users') : Promise.resolve([]),
+      ]);
+      setProjects(ps);
+      setUsers(us);
+      setProject(old => ps.some(p => p.id === old) ? old : ps[0]?.id ?? '');
+      if (!grants.includes('tasks.read')) setTab(grants.includes('configuration.read') || grants.includes('administration.update') ? 'Settings' : 'Members');
+    }).catch(error => {
+      if (error instanceof SessionEnded) return;
+      setIdentity(null);
+      setError(error.message);
+    });
+  }, []);
+  useEffect(()=>{document.title=active?.name??t('Tasks');},[active?.name,t]);
   useEffect(()=>{if(!project)return;const url=new URL(location.href);url.searchParams.set('project',project);history.replaceState({},'',url);setFocus(null);setTasks([]);setSprints([]);setMembersProject('');setSprintFilter('');setContext(null);setError('');setNotice('');void refresh().catch(e=>setError(e.message));},[project,refresh]);
   useEffect(()=>{
     if(!identity||!project||!identity.permissions.includes('tasks.read'))return;
@@ -80,7 +119,7 @@ function App(){
     function connect(){
       if(closed||!navigator.onLine||socket)return;
       clearTimeout(retry);
-      const url=new URL(appPath(`/api/projects/${project}/events`),location.href);url.protocol=location.protocol==='https:'?'wss:':'ws:';url.searchParams.set('after',String(after));
+      const url=webSocketUrl(appPath(`/api/projects/${project}/events`));url.searchParams.set('after',String(after));
       const current=new WebSocket(url);socket=current;
       current.onopen=()=>{if(closed||socket!==current)return;setConnected(true);void refresh().catch(e=>setError(e.message));};
       current.onmessage=event=>{if(closed||socket!==current)return;const message=JSON.parse(event.data);after=Math.max(after,message.sequence);clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refresh().catch(e=>setError(e.message)),30);};
@@ -90,10 +129,6 @@ function App(){
     window.addEventListener('offline',offline);window.addEventListener('online',connect);connect();
     return()=>{closed=true;window.removeEventListener('offline',offline);window.removeEventListener('online',connect);clearTimeout(retry);clearTimeout(refreshTimer);const current=socket;socket=undefined;current?.close();};
   },[identity,project,refresh]);
-  useEffect(()=>{if(!context||!menu.current)return;const r=menu.current.getBoundingClientRect();menu.current.style.setProperty('--menu-x',`${Math.max(0,context.x>innerWidth-r.width?context.x-r.width:context.x)}px`);menu.current.style.setProperty('--menu-y',`${Math.max(0,context.y>innerHeight-r.height?context.y-r.height:context.y)}px`);},[context,users]);
-  useEffect(()=>{if(context)menu.current?.focus();},[context]);
-  useEffect(()=>{if(newProject||renaming||deleting)projectDialog.current?.showModal();},[newProject,renaming,deleting]);
-  useEffect(()=>{const small=matchMedia('(max-width:48rem)');const resize=()=>{if(small.matches)setSidebarOpen(false);};small.addEventListener('change',resize);return()=>small.removeEventListener('change',resize);},[]);
   useEffect(()=>{if(tab!=='Members'&&!editing&&!context)return;let alive=true;api<Person[]>('/api/users').then(people=>{if(alive)setUsers(people);}).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[tab,editing?.task.id,context?.task.id]);
   async function perform(action:()=>Promise<void>){setError('');try{await action();}catch(e){setError((e as Error).message);}}
   async function update(task:Task,patch:Partial<Task>){await api(`/api/projects/${project}/tasks/${task.id}`,{task:{...task,...patch},expected_version:task.version});await refresh();}
@@ -121,54 +156,196 @@ function App(){
     const ps=await api<Project[]>('/api/projects');setProjects(ps);setEditing(null);setContext(null);setFocus(null);setTasks([]);setSprints([]);setMembers({});setProject(ps[0]?.id??'');setDeleting(false);
   }catch(error){setProjectError((error as Error).message);}finally{setProjectBusy(false);}}
   async function saveProject(){setProjectBusy(true);setProjectError('');try{if(renaming){await api<Project>(`/api/projects/${project}`,{name:newName,expected_sequence:projectSequence});await refresh();}else{const created=await api<Project>('/api/projects',{name:newName});setProjects(old=>[...old,created]);setProject(created.id);}setNewProject(false);setRenaming(false);setNewName('');}catch(error){setProjectError((error as Error).message);}finally{setProjectBusy(false);}}
-  if(identity===undefined||identity&&!configuration)return <main className="entry"><h1>Tasks</h1><p role="status">Loading session…</p></main>;
-  if(identity===null)return <main className="entry">{(authenticationError||error)?<><h1>Sign-in could not be completed</h1><p role="alert">{authenticationError||error}</p><a className="button primary" href={appPath('/auth/login')}>Try sign-in again</a><a className="button" href={appPath('/auth/provider-logout')}>Sign out of Authentik</a></>:<p role="status">Redirecting to Authentik…</p>}</main>;
-  return <Workflow.Provider value={configuration!}><WorkflowStyles/><TaskPreviews tasks={tasks} location={`${project}:${tab}:${focus}:${editing?.task.id??''}`}><div className="application" data-sidebar-open={sidebarOpen}>
-    <aside className="project-sidebar" aria-label="Project sidebar" hidden={!sidebarOpen}>
-      <div className="sidebar-heading"><h1><img src={appPath('/mrw-todo.png')} alt=""/>Tasks</h1><button type="button" title="Collapse sidebar" onClick={()=>setSidebarOpen(false)} aria-label="Collapse sidebar"><PanelLeftClose aria-hidden="true"/></button></div>
-      <div className="sidebar-content">
-        <label className="project-picker">Project<select aria-label="Project" value={project} disabled={importBusy} onChange={e=>setProject(e.target.value)}>{!projects.length&&<option value="">No projects</option>}{projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-        {<div className="project-actions"><button hidden={!allows('projects.create')} type="button" aria-label="New project" disabled={importBusy} onClick={()=>{setNewName('');setProjectError('');setNewProject(true);}}><Plus aria-hidden="true"/>New</button><button hidden={!allows('projects.update')} type="button" aria-label="Rename project" disabled={!project||importBusy} onClick={()=>{setNewName(documentTitle||active?.name||'');setProjectSequence(active!.sequence);setProjectError('');setRenaming(true);}}><Pencil aria-hidden="true"/>Rename</button><button hidden={!allows('projects.delete')} type="button" aria-label="Delete project" disabled={!project||importBusy} onClick={()=>{setProjectSequence(active!.sequence);setProjectError('');setDeleting(true);}}><Trash2 aria-hidden="true"/>Delete</button></div>}
-        <nav aria-label="Project actions"><div role="tablist" aria-label="Project views">{[...(allows('tasks.read')?['Bubbles','Board','List','Sprints','History']:[]),...(allows('user-management.read')?['Members']:[]),...(canConfigure?['Settings']:[])].map(v=>{const Icon=viewIcons[v];return <button type="button" key={v} role="tab" aria-selected={tab===v} onClick={()=>{setTab(v);if(matchMedia('(max-width:48rem)').matches)setSidebarOpen(false);}} disabled={v!=='Settings'&&!project}><Icon aria-hidden="true"/>{v}</button>;})}</div></nav>
-        <div className="file-actions"><button className="primary" type="button" disabled={!active||!allows('tasks.create')||importBusy} onClick={()=>edit({...blank(focus,tasks.length),status:statuses[0]??'open',priority:configuration?.priorities.find(item=>item.code==='M')?.code??configuration?.priorities[0]?.code??''})}><Plus aria-hidden="true"/>Add task</button><button type="button" disabled={!allows('tasks.update')||importBusy} title="Load a project by its document title and merge changes" onClick={chooseFile}><Upload aria-hidden="true"/>Load</button>{['JSON','MD'].map(format=><button key={format} type="button" disabled={!project||!allows('tasks.read')||importBusy} onClick={()=>void perform(()=>exportFile(format))}>{format==='JSON'?<FileJson aria-hidden="true"/>:<FileText aria-hidden="true"/>}Save {format}</button>)}</div>
-        <input ref={upload} type="file" hidden aria-label="Choose task file" accept=".md,.markdown,.json,text/markdown,application/json" onChange={event=>{const file=event.target.files?.[0];if(file)void importFile(file);}}/>
-        {importBusy&&<p role="status">Loading project…</p>}
-        {['Bubbles','Board','List'].includes(tab)&&<form className="filters" onSubmit={e=>e.preventDefault()}><label>Search tasks<input value={search} onChange={e=>setSearch(e.target.value)} type="search"/></label><details><summary>Filters</summary><div className="filter-fields"><label>Owner<select value={owner} onChange={e=>setOwner(e.target.value)}><option value="">All owners</option>{users.map(u=><option key={u.id} value={u.id}>{userLabel(u,users)}</option>)}</select></label><label>Status filter<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All statuses</option>{statuses.map(s=><option key={s} value={s}>{statusNames[s]}</option>)}</select></label><label>Priority filter<select value={priority} onChange={e=>setPriority(e.target.value)}><option value="">All priorities</option>{configuration?.priorities.map(p=><option key={p.code} value={p.code}>{p.label||p.code}</option>)}</select></label><label>Due filter<select value={due} onChange={e=>setDue(e.target.value)}><option value="">All dates</option><option value="any">Has due date</option><option value="overdue">Due or overdue</option></select></label><label>Sprint filter<select value={sprintFilter} onChange={e=>setSprintFilter(e.target.value)}><option value="">All sprints</option><option value="backlog">Backlog</option>{sprints.map(s=><option key={s.id} value={s.id}>{s.title}</option>)}</select></label><label className="check"><input type="checkbox" checked={archived} onChange={e=>setArchived(e.target.checked)}/>Include archived</label></div></details></form>}
-        <details className="image-actions" hidden={!allows('tasks.read')}><summary>Images</summary><label>Export scope<select value={scope} onChange={e=>setScope(e.target.value)}><option value="all">Whole project</option><option value="current">Current subtree</option></select></label>{['SVG','PNG','HTML'].map(format=><button key={format} type="button" disabled={!project} onClick={()=>void perform(()=>exportFile(format))}>Save {format}</button>)}</details>
-      </div>
-      <footer className="sidebar-footer"><span className="connection" data-connected={connected}>{project?(connected?'Live':'Reconnecting'):'Ready'}</span><span className="account-name">{userLabel(identity,users)}</span><button type="button" aria-label="Sign out" title="Sign out" onClick={()=>void perform(async()=>{try{await api('/auth/logout',{});}finally{location.replace(appPath('/auth/provider-logout'));}})}><LogOut aria-hidden="true"/></button><a href={authentik?.profile}><UserRound aria-hidden="true"/>My profile</a>{authentik?.users&&<a href={authentik.users}><UsersRound aria-hidden="true"/>User management</a>}<a href={appPath('/api/docs')}>API reference</a><small>{active?`${active.role} access · ${tasks.length} tasks`:''}</small></footer>
-    </aside>
-    <main className="workspace">
-      <header className="workspace-heading">{!sidebarOpen&&<button type="button" title="Expand sidebar" onClick={()=>setSidebarOpen(true)} aria-label="Expand sidebar"><PanelLeftOpen aria-hidden="true"/></button>}<nav className="breadcrumbs" aria-label="Task path" data-reference={tasks.find(task=>task.id===focus)?.reference??''}>
-        <div className="breadcrumb-buttons"><button type="button" onClick={()=>setCurrentFocus(null)}>{documentTitle||'Tasks'}</button>{path.map(task=><button type="button" key={task.id} onClick={()=>setCurrentFocus(task.id)} onDoubleClick={()=>edit(task)} onContextMenu={event=>{event.preventDefault();setContext({task,x:event.clientX,y:event.clientY});}}>{task.title}</button>)}</div>
-        <div className="mobile-hierarchy"><button type="button" aria-label="Parent level" disabled={!focus} onClick={()=>setCurrentFocus(tasks.find(task=>task.id===focus)?.parent_id??null)}>Up</button><select aria-label="Task level" value={focus??''} onChange={event=>setCurrentFocus(event.target.value||null)}><option value="">{documentTitle||'Tasks'}</option>{path.map(task=><option key={task.id} value={task.id}>{task.title}</option>)}</select></div>
-      </nav></header>
-      {error&&<p className="workspace-message" role="alert">{error}<button type="button" onClick={()=>setError('')}>Dismiss</button></p>}{notice&&<p className="workspace-message" role="status">{notice}<button type="button" onClick={()=>setNotice('')}>Dismiss</button></p>}
-      <div className="work-area">
+  const activeViews: View[] = [
+    ...(project && allows('tasks.read') ? ['Bubbles', 'Board', 'List', 'Sprints', 'History'] as const : []),
+    ...(project && allows('user-management.read') ? ['Members'] as const : []),
+  ];
+  const headerData = {
+    brand: t("Tasks"), user: identity ? userLabel(identity, users) : '', current: viewHref(tab),
+    navigation: activeViews.map(view => ({ label: t(view), href: viewHref(view), icon: views[view] })),
+    account: [
+      ...(canConfigure ? [{ label: t('Settings'), href: viewHref('Settings'), icon: 'settings' }] : []),
+      ...(authentik?.profile ? [{ label: t("My profile"), href: authentik.profile, icon: 'account' }] : []),
+      ...(authentik?.users ? [{ label: t("User management"), href: authentik.users, icon: 'external' }] : []),
+      { label: t("API reference"), href: appPath('/api/docs'), icon: 'info' },
+    ],
+    palette: configuration,
+    state: project ? (connected ? 'ok' : 'loading') : 'info',
+    status: project ? (connected ? t("Live") : t("Reconnecting")) : t("Ready"),
+  };
+  useEffect(() => {
+    if (!identity) return;
+    const available = (view: View) => view === 'Settings' ? canConfigure : activeViews.includes(view);
+    const fallback = canConfigure && !allows('tasks.read') ? 'Settings' : activeViews[0] ?? defaultView;
+    function navigate(event?: HashChangeEvent) {
+      const next = hashView();
+      if (!next || !available(next)) {
+        setTab(current => available(current) ? current : fallback);
+        return;
+      }
+      setTab(next);
+      if (event && narrowWorkspace().matches) setSidebarOpen(false);
+    }
+    navigate();
+    window.addEventListener('hashchange', navigate);
+    return () => window.removeEventListener('hashchange', navigate);
+  }, [identity, project, canConfigure]);
+  const signInFailure = authenticationError || error;
+  const ready = identity === null ? Boolean(signInFailure) : Boolean(identity && configuration);
+  useLayoutEffect(() => {
+    if (ready) window.dispatchEvent(new Event('mrw-startup-ready'));
+  }, [ready]);
+  if (identity === undefined || identity && !configuration) return null;
+  if (identity === null) {
+    return signInFailure
+      ? <SessionEntry title={t("Sign-in could not be completed")} failure={t(signInFailure)} retry={{ href: appPath('/auth/login'), label: t("Try sign-in again") }}
+          signOut={{ href: appPath('/auth/provider-logout'), label: t("Sign out of Authentik") }}/>
+      : null;
+  }
+  const navigationHeader = <SharedHeader moduleUrl={appPath('/pkg/mrw_ui.js')} home={appPath('/')} icon={appPath('/mrw-todo.png')} model={headerData}
+    language={language} languageChanged={changeLanguage}
+    logout={() => void perform(async () => {
+      try { await api('/auth/logout', {}); }
+      finally { location.replace(appPath('/auth/provider-logout')); }
+    })} failed={reason => setError(String(reason))}/>;
+  const sidebar = <>
+        <WorkspaceSelect label={t("Project")} accessibleLabel={t("Project")} className="project-picker" value={project} disabled={importBusy} onChange={setProject}
+          options={projects.length ? projects.map(item => ({ id: item.id, title: item.name })) : [{ id: '', title: t("No projects") }]}/>
+        <WorkspaceToolbar variant="selection" actions={[
+          { id: 'new', icon: Plus, text: t("New"), label: t("New project"), hidden: !allows('projects.create'), disabled: importBusy, onClick: () => {
+            setNewName(''); setProjectError(''); setNewProject(true);
+          } },
+          { id: 'rename', icon: Pencil, text: t("Rename"), label: t("Rename project"), hidden: !allows('projects.update'), disabled: !active || importBusy, onClick: () => {
+            if (!active) return;
+            setNewName(documentTitle); setProjectSequence(active.sequence); setProjectError(''); setRenaming(true);
+          } },
+          { id: 'delete', icon: Trash2, text: t("Delete"), label: t("Delete project"), hidden: !allows('projects.delete'), disabled: !active || importBusy, onClick: () => {
+            if (!active) return;
+            setProjectSequence(active.sequence); setProjectError(''); setDeleting(true);
+          } },
+        ]}/>
+        <WorkspaceToolbar variant="document" actions={[
+          { id: 'task', icon: Plus, text: t("Add task"), primary: true, disabled: !active || !allows('tasks.create') || importBusy, onClick: () => edit({
+            ...blank(focus, tasks.length),
+            status: statuses[0] ?? 'open',
+            priority: configuration?.priorities.find(item => item.code === 'M')?.code ?? configuration?.priorities[0]?.code ?? '',
+          }) },
+          { id: 'load', icon: Upload, text: t("Load"), disabled: !allows('tasks.update') || importBusy, title: t("Load a project by its document title and merge changes"), onClick: chooseFile },
+          ...['JSON', 'MD'].map(format => ({ id: format, icon: format === 'JSON' ? FileJson : FileText, text: t("Save {format}", { format }), disabled: !project || !allows('tasks.read') || importBusy, onClick: () => void perform(() => exportFile(format)) })),
+        ]}/>
+        <WorkspaceFilePicker input={upload} label={t("Choose task file")} accept=".md,.markdown,.json,text/markdown,application/json"
+          onPick={file => void importFile(file)} pending={importBusy ? t("Loading project…") : undefined}/>
+        {['Bubbles', 'Board', 'List'].includes(tab) && <WorkspaceFilters searchLabel={t("Search tasks")} search={search} onSearch={setSearch} fields={[
+          { kind: 'select', label: t("Owner"), value: owner, change: setOwner, options: [{ id: '', title: t("All owners") }, ...users.map(user => ({ id: user.id, title: userLabel(user, users) }))] },
+          { kind: 'select', label: t("Status filter"), value: status, change: setStatus, options: [{ id: '', title: t("All statuses") }, ...statuses.map(id => ({ id, title: statusNames[id] }))] },
+          { kind: 'select', label: t("Priority filter"), value: priority, change: setPriority, options: [{ id: '', title: t("All priorities") }, ...(configuration?.priorities ?? []).map(item => ({ id: item.code, title: item.label || item.code }))] },
+          { kind: 'select', label: t("Due filter"), value: due, change: setDue, options: [{ id: '', title: t("All dates") }, { id: 'any', title: t("Has due date") }, { id: 'overdue', title: t("Due or overdue") }] },
+          { kind: 'select', label: t("Sprint filter"), value: sprintFilter, change: setSprintFilter, options: [{ id: '', title: t("All sprints") }, { id: 'backlog', title: t("Backlog") }, ...sprints] },
+          { kind: 'checkbox', label: t("Include archived"), value: archived, change: setArchived },
+        ]}/>}
+        <WorkspaceExport title={t("Images")} hidden={!allows('tasks.read')}
+          options={{ label: t("Export scope"), value: scope, onChange: setScope, options: [{ id: 'all', title: t("Whole project") }, { id: 'current', title: t("Current subtree") }] }}
+          actions={['SVG', 'PNG', 'HTML'].map(format => ({ id: format, text: t("Save {format}", { format }), disabled: !project, onClick: () => void perform(() => exportFile(format)) }))}/>
+  </>;
+  const focused = path.at(-1);
+  const heading = <Breadcrumbs label={t("Task path")} reference={focused?.reference ?? ''} root={documentTitle || t("Tasks")}
+    items={path} current={focus} parent={focused?.parent_id ?? null} onSelect={setCurrentFocus}
+    onEdit={id => { const task = path.find(item => item.id === id); if (task) edit(task); }}
+    onContext={(id, x, y) => { const task = path.find(item => item.id === id); if (task) setContext({ task, x, y }); }}/>;
+  const messages = <>
+    {error && <WorkspaceMessage text={t(error)} dismiss={() => setError('')}/>}
+    {notice && <WorkspaceMessage text={t(notice)} status dismiss={() => setNotice('')}/>}
+  </>;
+  const body = <>
       {tab==='Settings'&&canConfigure&&<Settings user={identity} onSaved={setConfiguration}/>}
       {project&&<>
-      {allows('tasks.read')&&<div className="view-pane" hidden={tab!=='Bubbles'||!bubbleTasks.length}><Bubbles key={project} project={project} tasks={bubbleTasks} focus={focus} navigation={navigation} printFocus={scope==='current'?focus:null} onFocus={setCurrentFocus} onEdit={edit} onContext={(task,x,y)=>setContext({task,x,y})}/></div>}
-      {allows('tasks.read')&&tab==='Bubbles'&&!bubbleTasks.length&&<section className="empty"><h2>Build your task tree</h2><p>Add a task or load a TODO.md file.</p></section>}
-      {allows('tasks.read')&&tab==='Board'&&<section className="board" aria-label="Status board">{statuses.map(s=><section key={s} data-testid={`column-${s}`} data-status={s} className="board-column" data-empty={!visible.some(task=>(workflowStatus(configuration,task.status)?.id??task.status)===s)} onDragOver={e=>{if(canEdit)e.preventDefault();}} onDrop={e=>{e.preventDefault();const t=tasks.find(t=>t.id===e.dataTransfer.getData('text/plain'));if(t&&canEdit)void perform(()=>update(t,{status:s}));}}><h2>{statusNames[s]} <small>{visible.filter(t=>(workflowStatus(configuration,t.status)?.id??t.status)===s).length}</small></h2>{visible.filter(t=>(workflowStatus(configuration,t.status)?.id??t.status)===s).map(t=><BoardCard key={t.id} task={t} children={tasks.filter(child=>child.parent_id===t.id&&(archived||!child.archived)).sort((a,b)=>a.order-b.order)} tasks={tasks} users={users} canEdit={canEdit} onEdit={edit} onOpen={setCurrentFocus} onContext={(task,x,y)=>setContext({task,x,y})}/>)}</section>)}</section>}
+      {allows('tasks.read')&&<TreeHost language={language} project={project} tasks={bubbleTasks} focus={focus} navigation={navigation} printFocus={scope==='current'?focus:null} workflowVersion={configuration!.version} hidden={tab!=='Bubbles'||!bubbleTasks.length} onFocus={setCurrentFocus} onEdit={edit} onContext={(task,x,y)=>setContext({task,x,y})}/>}
+      {allows('tasks.read')&&tab==='Bubbles'&&!bubbleTasks.length&&<WorkspaceEmpty title={t("Build your task tree")} description={t("Add a task or load a TODO.md file.")}/>}
+      {allows('tasks.read')&&tab==='Board'&&<TaskBoard visible={visible} tasks={tasks} users={users} includeArchived={archived} canEdit={canEdit}
+        onEdit={edit} onOpen={setCurrentFocus} onContext={(task,x,y)=>setContext({task,x,y})}
+        onMove={(task,status)=>void perform(()=>update(task,{status}))}/>}
       {allows('tasks.read')&&tab==='Sprints'&&<Sprints key={project} project={project} sprints={sprints} tasks={tasks} sequence={active?.sequence??0} days={sprintDays} canEdit={canEdit} onSaved={refresh}/>}
-      {allows('tasks.read')&&<div hidden={tab!=='List'}><TaskList key={project} tasks={bubbleTasks} users={users} selected={focus} sequence={active?.sequence??0} canEdit={canEdit} onMove={moveTask} onFocus={setCurrentFocus} onEdit={edit} onContext={(task,x,y)=>setContext({task,x,y})}/></div>}
+      {allows('tasks.read')&&<ViewPane hidden={tab!=='List'}><TaskList key={project} tasks={bubbleTasks} users={users} selected={focus} sequence={active?.sequence??0} canEdit={canEdit} onMove={moveTask} onFocus={setCurrentFocus} onEdit={edit} onContext={(task,x,y)=>setContext({task,x,y})}/></ViewPane>}
       {allows('tasks.read')&&tab==='History'&&<History key={project} project={project} tasks={tasks} sprints={sprints} canEdit={canEdit} refresh={tick}/>}
-      {allows('user-management.read')&&tab==='Members'&&<section className="members"><h2>Project access</h2><p>Users appear after their first Authentik sign-in. Assigning a task grants no project access. Global administrators can access every project.</p>{membersProject!==project?<p role="status">Loading project access…</p>:users.map(u=><label key={u.id}>{userLabel(u,users)}<select value={members[u.id]?'member':'remove'} disabled={!allows('user-management.update')} onChange={e=>{const role=e.target.value;void perform(async()=>{await api(`/api/projects/${project}/members`,{user_id:u.id,role,expected_sequence:membersSequence});await refresh();});}}><option value="remove">No access</option><option value="member">Member ({u.role})</option></select></label>)}</section>}
+      {allows('user-management.read') && tab === 'Members' && <WorkspaceAssignments title={t("Project access")}
+        description={t("Users appear after their first Authentik sign-in. Assigning a task grants no project access. Global administrators can access every project.")}
+        pending={membersProject !== project ? t("Loading project access…") : undefined}
+        entries={users.map(user => ({
+          id: user.id, label: userLabel(user, users), value: members[user.id] ? 'member' : 'remove',
+          disabled: !allows('user-management.update'), options: [{ id: 'remove', title: t("No access") }, { id: 'member', title: t("Member ({role})", { role: t(user.role) }) }],
+          onChange: role => void perform(async () => {
+            await api(`/api/projects/${project}/members`, { user_id: user.id, role, expected_sequence: membersSequence });
+            await refresh();
+          }),
+        }))}/>}
       </>}
-      {!project&&tab!=='Settings'&&<section className="empty"><h2>Create a project</h2><p>A project contains one task tree, its members and its complete history.</p></section>}
-      </div>
-    </main>
-    {allows('tasks.read')&&context&&<div className="context-menu" ref={menu} role="menu" tabIndex={-1} aria-label={`Actions for ${context.task.title}`} onKeyDown={e=>{if(e.key==='Escape')setContext(null);}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))setContext(null);}}>
-      <strong>{context.task.title}</strong><button type="button" role="menuitem" onClick={()=>{edit(context.task);setContext(null);}}>Edit task</button>
-      <fieldset disabled={!canEdit}><legend>Quick changes</legend><button type="button" role="menuitem" onClick={()=>{const t=context.task;const owners=t.owners.includes(identity.id)?t.owners.filter(id=>id!==identity.id):[...t.owners,identity.id];setContext(null);void perform(()=>update(t,{owners}));}}>{context.task.owners.includes(identity.id)?'Remove me':'Assign to me'}</button>
-      {users.filter(u=>u.id!==identity.id).map(u=><label key={u.id} className="check"><input type="checkbox" checked={context.task.owners.includes(u.id)} onChange={e=>{const t=context.task;const owners=e.target.checked?[...t.owners,u.id]:t.owners.filter(id=>id!==u.id);setContext(null);void perform(()=>update(t,{owners}));}}/>{userLabel(u,users)}</label>)}
-      <label>Status<select value={workflowStatus(configuration,context.task.status)?.id??context.task.status} onChange={e=>{const t=context.task;setContext(null);void perform(()=>update(t,{status:e.target.value}));}}>{statuses.map(s=><option key={s} value={s}>{statusNames[s]}</option>)}</select></label>
-      <label>Priority<select value={context.task.priority} onChange={e=>{const t=context.task;setContext(null);void perform(()=>update(t,{priority:e.target.value}));}}><option value="">None</option>{configuration?.priorities.map(p=><option key={p.code} value={p.code}>{p.label||p.code}</option>)}</select></label>
-      <DateInput menu value={context.task.due_date} onChange={value=>{const t=context.task;setContext(null);void perform(()=>update(t,{due_date:value}));}}/></fieldset><button type="button" onClick={()=>setContext(null)}>Close menu</button>
-    </div>}
+      {!project&&tab!=='Settings'&&<WorkspaceEmpty title={t("Create a project")} description={t("A project contains one task tree, its members and its complete history.")}/>}
+  </>;
+  const overlays = <>
+    {allows('tasks.read') && context && <ContextActions label={t("Actions for {title}", { title: context.task.title })} title={context.task.title}
+      x={context.x} y={context.y} dismiss={() => setContext(null)}>
+      <WorkspaceButton text={t("Edit task")} menu onClick={() => { edit(context.task); setContext(null); }}/>
+      <ContextFields title={t("Quick changes")} disabled={!canEdit}
+        action={{
+          text: context.task.owners.includes(identity.id) ? t("Remove me") : t("Assign to me"),
+          onClick: () => quickUpdate(context.task, { owners: changedOwners(context.task, identity.id, !context.task.owners.includes(identity.id)) }),
+        }}
+        fields={[
+          ...users.filter(user => user.id !== identity.id).map(user => ({
+            kind: 'checkbox' as const, label: userLabel(user, users), value: context.task.owners.includes(user.id),
+            change: (checked: boolean) => quickUpdate(context.task, { owners: changedOwners(context.task, user.id, checked) }),
+          })),
+          { kind: 'select', label: t("Status"), value: workflowStatus(configuration, context.task.status)?.id ?? context.task.status,
+            options: statuses.map(id => ({ id, title: statusNames[id] })), change: status => quickUpdate(context.task, { status }) },
+          { kind: 'select', label: t("Priority"), value: context.task.priority,
+            options: [{ id: '', title: t("None") }, ...(configuration?.priorities ?? []).map(priority => ({ id: priority.code, title: priority.label || priority.code }))],
+            change: priority => quickUpdate(context.task, { priority }) },
+        ]}>
+        <DateField menu label={t("Due date")} clearLabel={t("Clear due date")} clearText={t("Clear due date")} value={context.task.due_date}
+          onChange={due_date => quickUpdate(context.task, { due_date })}/>
+      </ContextFields>
+    </ContextActions>}
     {allows('tasks.read')&&editing&&<Editor key={editing.task.id||'new'} project={project} initial={editing.task} tasks={tasks} users={users} sprints={sprints} readonly={editing.task.version===0?!allows('tasks.create'):!canEdit} titleOnly={editing.titleOnly} refresh={tick} onClose={()=>setEditing(null)} onSaved={task=>{setTasks(old=>old.some(t=>t.id===task.id)?old.map(t=>t.id===task.id?task:t):[...old,task]);void refresh();}}/>}
-    {deleting&&<dialog ref={projectDialog} className="project-dialog" aria-labelledby="delete-project-title" onCancel={event=>{if(projectBusy)event.preventDefault();else setDeleting(false);}}><form aria-busy={projectBusy} onSubmit={event=>{event.preventDefault();void deleteProject();}}><h2 id="delete-project-title">Delete project</h2><p>Delete {documentTitle} and all its tasks, sprints and saved history?</p>{projectError&&<p role="alert">{projectError}<button type="button" disabled={projectBusy} onClick={()=>void api<Project>(`/api/projects/${project}`).then(current=>{setProjectSequence(current.sequence);setProjectError('');}).catch(error=>setProjectError(error.message))}>Reload project</button></p>}<footer><button className="primary" disabled={projectBusy}>Delete project</button><button type="button" disabled={projectBusy} onClick={()=>setDeleting(false)}>Cancel</button></footer></form></dialog>}
-    {(newProject||renaming)&&<dialog ref={projectDialog} className="project-dialog" aria-labelledby="project-editor-title" onCancel={event=>{if(projectBusy)event.preventDefault();else{setNewProject(false);setRenaming(false);}}}><form aria-busy={projectBusy} onSubmit={event=>{event.preventDefault();void saveProject();}}><h2 id="project-editor-title">{renaming?'Rename project':'New project'}</h2>{projectError&&<p role="alert">{projectError}{renaming&&<button type="button" disabled={projectBusy} onClick={()=>{void api<Project>(`/api/projects/${project}`).then(current=>{setNewName(current.name);setProjectSequence(current.sequence);setProjectError('');}).catch(error=>setProjectError(error.message));}}>Reload project title</button>}</p>}<label>Project name<input required disabled={projectBusy} value={newName} onChange={event=>setNewName(event.target.value)}/></label><footer><button className="primary" disabled={projectBusy}>{renaming?'Save project':'Create project'}</button><button type="button" disabled={projectBusy} onClick={()=>{setNewProject(false);setRenaming(false);}}>Cancel</button></footer></form></dialog>}
-  </div></TaskPreviews></Workflow.Provider>;
+    {deleting && <WorkspaceDialog title={t("Delete project")} headingId="delete-project-title" submitLabel={t("Delete project")} busy={projectBusy} error={t(projectError)}
+      onSubmit={() => void deleteProject()} onCancel={() => setDeleting(false)}
+      recovery={{ label: t("Reload project"), onClick: () => reloadProject() }}
+      description={t("Delete {title} and all its tasks, sprints and saved history?", { title: documentTitle })}/>}
+    {(newProject || renaming) && <WorkspaceDialog title={renaming ? t("Rename project") : t("New project")}
+      headingId="project-editor-title" submitLabel={renaming ? t("Save project") : t("Create project")}
+      busy={projectBusy} error={t(projectError)} onSubmit={() => void saveProject()} onCancel={() => { setNewProject(false); setRenaming(false); }}
+      recovery={renaming ? { label: t("Reload project title"), onClick: () => reloadProject(current => setNewName(current.name)) } : undefined}>
+      <EditorField field={{ kind: 'text', label: t("Project name"), required: true, value: newName, change: setNewName }} disabled={projectBusy}/>
+    </WorkspaceDialog>}
+  </>;
+  function quickUpdate(task: Task, patch: Partial<Task>) {
+    setContext(null);
+    void perform(() => update(task, patch));
+  }
+  function changedOwners(task: Task, user: string, selected: boolean) {
+    return selected ? [...task.owners, user] : task.owners.filter(id => id !== user);
+  }
+  function reloadProject(onLoaded?: (current: Project) => void) {
+    void api<Project>(`/api/projects/${project}`).then(current => {
+      onLoaded?.(current);
+      setProjectSequence(current.sequence); setProjectError('');
+    }).catch(reason => setProjectError(reason.message));
+  }
+  return <Workflow.Provider value={configuration!}>
+    <TaskPreviews tasks={tasks} location={`${project}:${tab}:${focus}:${editing?.task.id ?? ''}`}>
+      <Workspace navigation={navigationHeader} sidebar={sidebar} sidebarOpen={sidebarOpen} sidebarLabel={t("Project sidebar")}
+        sidebarStatus={active ? t("{role} access · {count} tasks", { role: t(active.role), count: tasks.length }) : undefined}
+        toggleSidebar={setSidebarOpen} heading={heading} messages={messages} overlays={overlays}>
+        {body}
+      </Workspace>
+    </TaskPreviews>
+  </Workflow.Provider>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+function Application() {
+  const [language, setLanguage] = useState<Language>(() => appLanguage(headerLanguage()));
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
+  return <MessageProvider messages={messages[language]}>
+    <App language={language} changeLanguage={value => setLanguage(appLanguage(value))}/>
+  </MessageProvider>;
+}
+
+createRoot(document.getElementById('root')!).render(<Application/>);
