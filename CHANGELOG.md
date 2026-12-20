@@ -1,3 +1,6 @@
+- 2026-12-20 **0.1.19**
+    - Use the shared WebSocket connection and reconnect lifecycle from lib-rust.
+
 - 2026-12-20 **0.1.18**
   - Use the shared navigation, notices and interface components. Keep project selection, filters and project actions in the sidebar.
   - Offer English, German, French and Italian through the shared account menu.

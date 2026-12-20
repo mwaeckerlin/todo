@@ -1646,21 +1646,21 @@ dependencies = [
 
 [[package]]
 name = "mrw-assets"
-version = "0.1.10"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+version = "0.1.13"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 
 [[package]]
 name = "mrw-time"
-version = "0.1.10"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+version = "0.1.13"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mrw-tree"
-version = "0.1.10"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+version = "0.1.13"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 dependencies = [
  "base64 0.22.1",
  "harfrust",
@@ -1676,8 +1676,8 @@ dependencies = [
 
 [[package]]
 name = "mrw-ui"
-version = "0.1.10"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+version = "0.1.13"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 dependencies = [
  "futures-util",
  "gloo-net",
@@ -1694,8 +1694,8 @@ dependencies = [
 
 [[package]]
 name = "mrw-web"
-version = "0.1.10"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+version = "0.1.13"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1849,7 +1849,7 @@ dependencies = [
 [[package]]
 name = "paste"
 version = "1.0.15+pastey.0.2.3"
-source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.10#27aa0dcdb8555d2b3c938d8144356dc56f3df689"
+source = "git+https://github.com/mwaeckerlin/lib-rust.git?tag=v0.1.13#d544e95279751affa237f7b61de3da512fd51828"
 
 [[package]]
 name = "pathdiff"
@@ -3220,7 +3220,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "todo"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "axum",
  "base64 0.22.1",

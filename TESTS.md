@@ -79,7 +79,7 @@ The permanent runner tests cover independent continuation, failed-only repair, t
 - **F3** `tests/service.spec.ts` › interchange and exports: imports through the native chooser, edits, exports and reimports, with invalid input and every export format.
 - **F4** `tests/service.spec.ts` › bubbles: operates circle navigation, title editing, hover, context menu and properties in real browsers.
 - **F5** `tests/service.spec.ts` › boards: navigates cards, edits them, drags status and operates every filter.
-- **F6** `tests/service.spec.ts` › live collaboration: two tabs observe writes and retain conflicting drafts, verify the browser actually reports offline and displays Reconnecting, commit another update through an independent API client, then return online and verify both the missed change and Live state.
+- **F6** `tests/service.spec.ts` › live collaboration: two tabs observe writes and retain conflicting drafts. Going offline shows Reconnecting and closes the observed tab's project WebSocket. After an independent API write, that tab opens a single project connection with the last received sequence in `after` and replays the missed event. Both tabs return to Live.
 - **F7** `tests/service.spec.ts` › editor: operates every field and WYSIWYG/source editing, persistence, unsafe input and discard handling.
 - **F8** `tests/service.spec.ts` › history: saves multiple versions of each text, checks property changes and restores selected old fields without erasing later revisions. Two simultaneous presses of «Load older revisions» request and append the page once.
 - **F8** `tests/service.spec.ts` › initial revision: opens project History and reads the newest saved title without an extra selection.

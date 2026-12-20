@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { Plus, Pencil, Trash2, Upload, FileJson, FileText } from 'lucide-react';
-import { webSocketUrl } from '@mrw/ui/browser-socket';
+import { connectWebSocket, webSocketUrl } from '@mrw/ui/browser-socket';
 import { Breadcrumbs, ContextActions, ContextFields, MountedViewPane, narrowWorkspace, SessionEntry, SharedHeader, ViewPane, Workspace, WorkspaceAssignments, WorkspaceButton, WorkspaceDialog, WorkspaceEmpty, WorkspaceExport, WorkspaceFilePicker, WorkspaceFilters, WorkspaceMessage, WorkspaceSelect, WorkspaceToolbar } from '@mrw/ui/shared-workspace';
 import { api, setCsrf, download, clearSession, sessionFetch, appPath, ApiError, SessionEnded } from './api';
 import { useTree } from './diagram';
@@ -28,6 +28,12 @@ const viewHref = (view: View) => `#${view.toLowerCase()}`;
 const hashView = () => location.hash ? (Object.keys(views) as View[]).find(view => location.hash === viewHref(view)) : defaultView;
 
 const authenticationError=document.querySelector<HTMLMetaElement>('meta[name="auth-error"]')?.content??'';
+
+function reconnectAfterClose(event: CloseEvent) {
+  if (event.code !== 4001 && event.code !== 4003) return true;
+  clearSession();
+  return false;
+}
 interface SessionInfo {user:User;csrf_token:string;configuration:Workflow;authentik:{profile:string;users:string|null};settings:{sprint_days:number};session_expires_at:number;server_time:number}
 function TreeHost({ hidden, language, ...options }: Parameters<typeof useTree>[0] & { hidden: boolean; language: Language }) {
   const panel = useTree(options);
@@ -67,21 +73,33 @@ function App({ language, changeLanguage }: { language: Language; changeLanguage:
   },[]);
   useEffect(()=>{
     if(!identity)return;
-    let disposed=false,socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>|undefined,expiry:ReturnType<typeof setTimeout>|undefined;
-    async function connect(){
-      if(disposed||!navigator.onLine)return;
-      try{const me=await api<SessionInfo>('/api/me');if(disposed)return;clearTimeout(expiry);expiry=setTimeout(()=>clearSession(),Math.max(0,me.session_expires_at-me.server_time));
-        const current=new WebSocket(webSocketUrl(appPath('/api/session/events')));socket=current;
-        current.onmessage=event=>{const message=JSON.parse(event.data);if(message.configuration)void api<SessionInfo>('/api/me').then(value=>{if(!disposed){setConfiguration(value.configuration);setAuthentik(value.authentik);setIdentity(old=>old&&JSON.stringify(old)!==JSON.stringify(value.user)?value.user:old);}}).catch(error=>setError(error.message));};
-        current.onclose=event=>{if(disposed||socket!==current)return;socket=undefined;if(event.code===4001||event.code===4003){clearSession();return;}retry=setTimeout(()=>void connect(),1000);};
-      }catch{if(!disposed)retry=setTimeout(()=>void connect(),1000);}
-    }
-    function resume(){if(!socket){clearTimeout(retry);void connect();}}
+    let disposed = false;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const disconnect = connectWebSocket({
+      endpoint: () => webSocketUrl(appPath('/api/session/events')),
+      prepare: async () => {
+        const me = await api<SessionInfo>('/api/me');
+        if (disposed) return;
+        clearTimeout(expiry);
+        expiry = setTimeout(() => clearSession(), Math.max(0, me.session_expires_at - me.server_time));
+      },
+      onMessage: event => {
+        const message = JSON.parse(event.data);
+        if (!message.configuration) return;
+        void api<SessionInfo>('/api/me').then(value => {
+          if (disposed) return;
+          setConfiguration(value.configuration);
+          setAuthentik(value.authentik);
+          setIdentity(old => old && JSON.stringify(old) !== JSON.stringify(value.user) ? value.user : old);
+        }).catch(error => setError(error.message));
+      },
+      onClose: reconnectAfterClose,
+    });
     function check(){if(document.visibilityState==='visible')void api('/api/me').catch(()=>{});}
     function pageHidden(){clearSession(false,false);}
     function pageShown(event:PageTransitionEvent){if(event.persisted)location.reload();}
-    window.addEventListener('online',resume);window.addEventListener('focus',check);window.addEventListener('pagehide',pageHidden);window.addEventListener('pageshow',pageShown);document.addEventListener('visibilitychange',check);void connect();
-    return()=>{disposed=true;clearTimeout(retry);clearTimeout(expiry);socket?.close();window.removeEventListener('online',resume);window.removeEventListener('focus',check);window.removeEventListener('pagehide',pageHidden);window.removeEventListener('pageshow',pageShown);document.removeEventListener('visibilitychange',check);};
+    window.addEventListener('focus',check);window.addEventListener('pagehide',pageHidden);window.addEventListener('pageshow',pageShown);document.addEventListener('visibilitychange',check);
+    return()=>{disposed=true;clearTimeout(expiry);disconnect();window.removeEventListener('focus',check);window.removeEventListener('pagehide',pageHidden);window.removeEventListener('pageshow',pageShown);document.removeEventListener('visibilitychange',check);};
   },[identity]);
   const refresh=useCallback(async()=>{if(!project)return;const p=await api<Project&{tasks:Task[];sprints:Sprint[];members:Record<string,string>;preamble?:string}>(`/api/projects/${project}`).catch(async(error)=>{if(error instanceof ApiError&&error.status===404&&selectedProject.current===project){setTasks([]);setSprints([]);setMembers({});setEditing(null);setContext(null);setFocus(null);setProject('');setProjects(await api<Project[]>('/api/projects'));setError('This project was deleted. Select another project.');return null;}throw error;});if(!p)return;if(selectedProject.current!==project||(latest.current.project===project&&p.sequence<latest.current.sequence))return;latest.current={project,sequence:p.sequence};setTasks(p.tasks);setSprints(p.sprints);setMembers(p.members);setMembersProject(p.id);setMembersSequence(p.sequence);setProjects(old=>old.map(v=>v.id===p.id?p:v));setTick(t=>t+1);},[project]);
   useEffect(() => {
@@ -114,20 +132,38 @@ function App({ language, changeLanguage }: { language: Language; changeLanguage:
   useEffect(()=>{if(!project)return;const url=new URL(location.href);url.searchParams.set('project',project);history.replaceState({},'',url);setFocus(null);setTasks([]);setSprints([]);setMembersProject('');setSprintFilter('');setContext(null);setError('');setNotice('');void refresh().catch(e=>setError(e.message));},[project,refresh]);
   useEffect(()=>{
     if(!identity||!project||!identity.permissions.includes('tasks.read'))return;
-    let closed=false,socket:WebSocket|undefined,retry:ReturnType<typeof setTimeout>|undefined,refreshTimer:ReturnType<typeof setTimeout>|undefined,after=0;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    let after = 0;
     setConnected(false);
-    function connect(){
-      if(closed||!navigator.onLine||socket)return;
-      clearTimeout(retry);
-      const url=webSocketUrl(appPath(`/api/projects/${project}/events`));url.searchParams.set('after',String(after));
-      const current=new WebSocket(url);socket=current;
-      current.onopen=()=>{if(closed||socket!==current)return;setConnected(true);void refresh().catch(e=>setError(e.message));};
-      current.onmessage=event=>{if(closed||socket!==current)return;const message=JSON.parse(event.data);after=Math.max(after,message.sequence);clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>void refresh().catch(e=>setError(e.message)),30);};
-      current.onclose=event=>{if(socket!==current)return;socket=undefined;setConnected(false);if(event.code===4001||event.code===4003){clearSession();return;}if(!closed&&navigator.onLine)retry=setTimeout(connect,1000);};
-    }
-    function offline(){clearTimeout(retry);clearTimeout(refreshTimer);const current=socket;socket=undefined;setConnected(false);current?.close();}
-    window.addEventListener('offline',offline);window.addEventListener('online',connect);connect();
-    return()=>{closed=true;window.removeEventListener('offline',offline);window.removeEventListener('online',connect);clearTimeout(retry);clearTimeout(refreshTimer);const current=socket;socket=undefined;current?.close();};
+    const disconnect = connectWebSocket({
+      endpoint: () => {
+        const url = webSocketUrl(appPath(`/api/projects/${project}/events`));
+        url.searchParams.set('after', String(after));
+        return url;
+      },
+      onOpen: () => {
+        setConnected(true);
+        void refresh().catch(error => setError(error.message));
+      },
+      onMessage: event => {
+        const message = JSON.parse(event.data);
+        after = Math.max(after, message.sequence);
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(() => void refresh().catch(error => setError(error.message)), 30);
+      },
+      onClose: event => {
+        setConnected(false);
+        return reconnectAfterClose(event);
+      },
+      onOffline: () => {
+        clearTimeout(refreshTimer);
+        setConnected(false);
+      },
+    });
+    return () => {
+      clearTimeout(refreshTimer);
+      disconnect();
+    };
   },[identity,project,refresh]);
   useEffect(()=>{if(tab!=='Members'&&!editing&&!context)return;let alive=true;api<Person[]>('/api/users').then(people=>{if(alive)setUsers(people);}).catch(e=>{if(alive)setError(e.message);});return()=>{alive=false;};},[tab,editing?.task.id,context?.task.id]);
   async function perform(action:()=>Promise<void>){setError('');try{await action();}catch(e){setError((e as Error).message);}}

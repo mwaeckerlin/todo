@@ -1,5 +1,5 @@
 import { openAccountMenu, openView } from './main-navigation.mjs';
-import { test, expect, type Page, type Locator, type Request } from '@playwright/test';
+import { test, expect, type Page, type Locator, type Request, type WebSocket as PlaywrightWebSocket } from '@playwright/test';
 import { openSignIn, withApplicationEvidence } from './sign-in.mjs';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -643,7 +643,23 @@ test('F3 entries without identifiers keep preview identities and merge without d
 test('F2 F6 F8 two tabs, conflicts, persisted history and restored descriptions and details', async ({ page, context }) => {
   await login(page); await project(page); await add(page, 'Shared task');
   await openView(page, 'Board');
-  const other = await context.newPage(); await other.goto(page.url());
+  const id = new URL(page.url()).searchParams.get('project');
+  const projectPath = `${appBase}/api/projects/${id}`;
+  const other = await context.newPage();
+  const subscriptions: Array<{ socket: PlaywrightWebSocket; sequences: number[] }> = [];
+  const activeSubscriptions = () => subscriptions.filter(({ socket }) => !socket.isClosed());
+  let resuming = false;
+  let maxActiveAfterResume = 0;
+  other.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== `${projectPath}/events`) return;
+    const sequences: number[] = [];
+    subscriptions.push({ socket, sequences });
+    if (resuming) maxActiveAfterResume = Math.max(maxActiveAfterResume, activeSubscriptions().length);
+    socket.on('framereceived', ({ payload }) => {
+      if (typeof payload === 'string') sequences.push(JSON.parse(payload).sequence);
+    });
+  });
+  await other.goto(page.url());
   await openView(other, 'Board');
   await editTask(other,'Shared task');
   await other.getByRole('textbox',{name:'Description',exact:true}).fill('Draft retained');
@@ -663,11 +679,35 @@ test('F2 F6 F8 two tabs, conflicts, persisted history and restored descriptions 
   await other.getByRole('button', { name: 'Restore selected fields', exact: true }).click();
   await expect(other.getByRole('textbox',{name:'Description',exact:true})).toHaveValue('Initial description');
   await other.getByRole('button',{name:'Cancel',exact:true}).click();
-  await context.setOffline(true);await expect.poll(()=>page.evaluate(()=>navigator.onLine)).toBe(false);await expect(page.getByText('Reconnecting',{exact:true})).toBeVisible();
-  const me=await(await page.request.get(`${appBase}/api/me`)).json();const id=new URL(page.url()).searchParams.get('project');
-  const task=(await(await page.request.get(`${appBase}/api/projects/${id}/tasks`)).json())[0];
-  const missed=await page.request.post(`${appBase}/api/projects/${id}/tasks/${task.id}`,{headers:{origin:new URL(page.url()).origin,'x-csrf-token':me.csrf_token},data:{task:{...task,title:'Changed while disconnected'},expected_version:task.version}});expect(missed.status()).toBe(200);
-  await context.setOffline(false);await expect.poll(()=>page.evaluate(()=>navigator.onLine)).toBe(true);await expect(other.getByRole('button',{name:'Changed while disconnected',exact:true})).toBeVisible();await expect(page.getByText('Live',{exact:true})).toBeVisible();await expect(other.getByText('Live',{exact:true})).toBeVisible();
+  const before = await page.request.get(projectPath);
+  expect(before.ok()).toBe(true);
+  const { sequence }: { sequence: number } = await before.json();
+  expect(sequence).toBeGreaterThan(0);
+  await expect.poll(() => activeSubscriptions().map(subscription => subscription.sequences.at(-1))).toEqual([sequence]);
+
+  await context.setOffline(true);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+  await expect(page.getByText('Reconnecting', { exact: true })).toBeVisible();
+  await expect.poll(() => activeSubscriptions().length).toBe(0);
+  const me = await (await page.request.get(`${appBase}/api/me`)).json();
+  const task = (await (await page.request.get(`${projectPath}/tasks`)).json())[0];
+  const missed = await page.request.post(`${projectPath}/tasks/${task.id}`, {
+    headers: { origin: new URL(page.url()).origin, 'x-csrf-token': me.csrf_token },
+    data: { task: { ...task, title: 'Changed while disconnected' }, expected_version: task.version },
+  });
+  expect(missed.status()).toBe(200);
+
+  resuming = true;
+  await context.setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await expect(other.getByRole('button', { name: 'Changed while disconnected', exact: true })).toBeVisible();
+  await expect(page.getByText('Live', { exact: true })).toBeVisible();
+  await expect(other.getByText('Live', { exact: true })).toBeVisible();
+  await expect.poll(() => activeSubscriptions().map(({ socket, sequences }) => ({
+    after: new URL(socket.url()).searchParams.get('after'),
+    sequences,
+  }))).toEqual([{ after: String(sequence), sequences: [sequence + 1] }]);
+  expect(maxActiveAfterResume).toBe(1);
 });
 test('F1 F3 F9 API rejects invalid input and exposes a generated contract', async ({ page }) => {
   await login(page); await project(page);
