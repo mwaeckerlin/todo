@@ -6,6 +6,8 @@ function docker(args,allowed=false){const r=spawnSync('docker',args,{encoding:'u
 const click=css=>({action:'click',target:{css}});
 const clickIfVisible = css => ({ ...click(css), when: { visible: { css } } });
 const expand = clickIfVisible('button[aria-label="Expand sidebar"]');
+const collapse = clickIfVisible('button[aria-label="Collapse sidebar"]');
+const visible = (css, label) => ({ action: 'waitForSelector', target: { css }, state: 'visible', label });
 const headerReady = {
   action: 'waitForSelector',
   target: { css: 'header.top:is([data-inline-groups], [data-layout="compact"], [data-layout="tight"])' },
@@ -18,10 +20,16 @@ const navigation = view => [
 ];
 const accountMenu = [headerReady, clickIfVisible('header.top button.account-button[aria-expanded="false"]')];
 const apiReference = 'header.top .account-panel a[href$="/api/docs"]';
+const live = visible('header.top button.status[data-state="ok"]', 'Project live connection');
+const moveDelivery = '.markdown-list [data-reference="delivery"] > .list-row > .list-handle';
 const edit={action:'press',target:{css:'[aria-label="Bubble Delivery updated"]'},key:'F2'};
 const states={
   list:[expand,...navigation('list')],
-  listmove:[expand,...navigation('list'),{action:'press',target:{css:'.markdown-list > ul > li:first-child > .list-row > .list-handle'},key:'Space'}],
+  listmove:[
+    expand,...navigation('list'),
+    visible(`${moveDelivery}:enabled`, 'Editable list move handle'),
+    {action:'press',target:{css:moveDelivery},key:'Space',label:'Pick up the Delivery branch'},
+  ],
   bubbles:[],legend:[clickIfVisible('details.tree-legend > summary')],board:[expand,...navigation('board')],history:[expand,...navigation('history')],
   children:[expand,...navigation('board'),click('[role=link][aria-label="Open children of Delivery updated"]')],
   editor:[edit],dependencies:[edit,click('button[aria-label="Show dependencies"]')],markdown:[edit,click('button:has-text("Markdown source")')],
@@ -35,12 +43,26 @@ const states={
   context:[{action:'press',target:{css:'[aria-label="Bubble Delivery updated"]'},key:'Shift+F10'}],
   hover:[{action:'hover',target:{css:'[aria-label="Bubble Task 1.1"]'}}],
   conflict:[
-    expand,...accountMenu,{action:'expectPopup',name:'remote',trigger:{...click(apiReference),button:'middle'}},
-    {action:'waitForSelector',target:{css:'#operations article:first-child'},state:'visible'},
-    {action:'goto',url},{action:'waitForSelector',target:{css:'[aria-label="Bubble Delivery updated"]'},state:'visible'},
-    {action:'usePage',name:'main'},click('button[aria-label="Collapse sidebar"]'),edit,{action:'fill',target:{label:'Title',exact:true},value:'Retained conflict draft'},
-    {action:'usePage',name:'remote'},edit,{action:'fill',target:{label:'Description',exact:true},value:'Changed from the second tab'},click('button:text-is("Save task")'),{action:'expectHidden',target:{css:'dialog.task-editor'}},
-    {action:'usePage',name:'main'},{action:'waitForSelector',target:{css:'dialog.task-editor > .notice'},state:'visible'},{action:'closePage',name:'remote'}
+    expand,...accountMenu,
+    {action:'expectPopup',name:'remote',trigger:{...click(apiReference),button:'middle'},label:'Open the API reference in a second tab'},
+    visible('#operations article:first-child', 'API reference in the second tab'),
+    {action:'goto',url,waitUntil:'domcontentloaded'},
+    visible(edit.target.css, 'Delivery task in the second tab'),
+    live,
+    {action:'usePage',name:'main'},
+    clickIfVisible('header.top button.account-button[aria-expanded="true"]'),
+    collapse,
+    live,
+    edit,
+    {action:'fill',target:{label:'Title',exact:true,within:{css:'dialog.task-editor[open]'}},value:'Retained conflict draft',label:'Enter the first-tab draft'},
+    {action:'usePage',name:'remote'},
+    edit,
+    {action:'fill',target:{label:'Description',exact:true,within:{css:'dialog.task-editor[open]'}},value:'Changed from the second tab',label:'Edit the task in the second tab'},
+    click('dialog.task-editor[open] button:text-is("Save task")'),
+    {action:'expectHidden',target:{css:'dialog.task-editor'},label:'Wait for the second-tab save'},
+    {action:'usePage',name:'main'},
+    visible('dialog.task-editor > .notice:has-text("The task changed elsewhere. Your draft is retained.")', 'First-tab draft conflict'),
+    {action:'closePage',name:'remote'}
   ],
   api:[expand,...accountMenu,click(apiReference)],
   signin:[],signinerror:[]
@@ -51,7 +73,7 @@ readySelectors.children='.board';
 readySelectors.dependencies='[role="listbox"]';
 readySelectors.settings='.settings form';
 readySelectors.list='.markdown-list';
-readySelectors.listmove='.list-handle[aria-pressed="true"]';
+readySelectors.listmove=`${moveDelivery}[aria-pressed="true"]`;
 readySelectors.legend='.task-tree-host';
 readySelectors.importerror='.workspace-message[role="alert"]:has-text("invalid due date")';
 readySelectors.conflict='dialog.task-editor > .notice';
@@ -72,20 +94,24 @@ for(const [state,steps]of Object.entries(states)){
   const name=`todo-scan-${process.pid}-${state}`;const out=path.resolve(`artifacts/${label}/scan-${state}`);await rm(out,{recursive:true,force:true});await mkdir(out,{recursive:true});
   let id;
   try{
-    let run,info;
+    let run,info,log,logPath;
     // The scanner shares the host network; a network interface another process adds or removes aborts its requests, and one more attempt repeats that state.
     for(let attempt=1;attempt<=2;attempt++){
       if(id){docker(['rm','-f',id],true);id=undefined;}
       id=docker(['create','--name',`${name}-${attempt}`,'--network','host','--shm-size','1g','-e',`TARGET_URL=${target.href}`,...(signedOut?[]:['-e','STORAGE_STATE=/tmp/state.json']),'-e','WORKFLOW_FILE=/tmp/workflow.json','-e','CONFIG_FILE=/tmp/config.json','-e','ON_EXISTING=overwrite','mwaeckerlin/webdesign-scanner']);
       for(const [source,target]of [...(signedOut?[]:[['artifacts/visual-session.json','state.json']]),['artifacts/scanner-workflow.json','workflow.json'],['artifacts/scanner-config.json','config.json'],['artifacts/scanner-invalid.md','invalid.md']])docker(['cp',source,`${id}:/tmp/${target}`]);
       run=spawnSync('docker',['start','-a',id],{encoding:'utf8',maxBuffer:32*1024*1024});
-      const log=(run.stdout??'')+(run.stderr??'');
-      await writeFile(path.join(out,attempt===1?'scanner.log':`scanner-${attempt}.log`),log);
+      log=(run.stdout??'')+(run.stderr??'');
+      logPath=path.join(out,attempt===1?'scanner.log':`scanner-${attempt}.log`);
+      await writeFile(logPath,log);
       info=JSON.parse(docker(['inspect',id]))[0];
       if((run.status===0&&info.State.ExitCode===0)||!log.includes('net::ERR_NETWORK_CHANGED'))break;
     }
     docker(['cp',`${id}:/out/.`,out],true);
-    if(run.status!==0||info.State.ExitCode!==0)throw new Error(`Scanner ${state} failed: ${run.status}/${info.State.ExitCode}. See ${out}/scanner.log.`);
+    if(run.status!==0||info.State.ExitCode!==0){
+      const reason = log.split('\n').find(line => line.startsWith('[error]'));
+      throw new Error(`Scanner ${state} failed: ${run.status}/${info.State.ExitCode}. ${reason ? `${reason}\n` : ''}See ${logPath}.`);
+    }
     if(state==='bubbles'){
       const pages=await readdir(path.join(out,'print','png'));
       for(const format of ['a3','a4','a5','letter'])for(const orientation of ['portrait','landscape']){

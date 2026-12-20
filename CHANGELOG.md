@@ -1,3 +1,7 @@
+- 2026-12-20 **0.1.22**
+    - Keep task editor fields and formatted text within narrow viewports and display Markdown rules through the shared workspace styles.
+    - Wait for the editable list and live sessions before capturing moves and concurrent edits.
+
 - 2026-12-20 **0.1.21**
     - Keep the board and project controls within narrow screens and print bubble charts without the navigation header.
     - Display Markdown separators in the shared editor. Use the shared navigation and renderer assets in browser checks.
