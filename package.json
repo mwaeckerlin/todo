@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/todo",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "description": "Hierarchical task management with bubbles, boards and permanent edit history",
   "license": "MIT",

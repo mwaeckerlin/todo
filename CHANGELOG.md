@@ -1,3 +1,7 @@
+- 2026-12-20 **0.1.20**
+    - Correct responsive sidebar, board, preview and editor layouts through lib-rust.
+    - Check live, editing and navigation behaviour through the shared controls in both browsers.
+
 - 2026-12-20 **0.1.19**
     - Use the shared WebSocket connection and reconnect lifecycle from lib-rust.
 

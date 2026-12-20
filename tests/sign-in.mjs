@@ -87,7 +87,7 @@ export async function openSignIn(page, url, ready, timeout, retried) {
   for (let attempt = 1; ; attempt++) {
     const scripts = flowScripts(page);
     try {
-      await page.goto(url);
+      await page.goto(url, { waitUntil: 'commit' });
       await ready.waitFor({ state: 'visible', timeout });
       return;
     } catch (error) {

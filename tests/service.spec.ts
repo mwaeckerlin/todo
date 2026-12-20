@@ -51,7 +51,7 @@ const tree=(page:Page)=>page.locator('.task-tree-host');
 async function selectEntry(page:Page,label:string,title:string){const input=page.getByRole('combobox',{name:label,exact:true});await input.fill(title);await page.getByRole('listbox').getByRole('option',{name:title,exact:true}).click();await input.press('Escape');}
 async function circlePoint(circle:Locator,region:'circle'|'title'|'body'='circle'){
   await circle.scrollIntoViewIfNeeded();
-  return await circle.evaluate(async(element,region)=>{const appBase=globalThis.document.querySelector<HTMLMetaElement>('meta[name="app-base"]')?.content??'';
+  return await circle.evaluate(async(element,region)=>{
     const svg=(element as SVGCircleElement).ownerSVGElement!;await element.ownerDocument.fonts.ready;
     let previous='',stable=0;const deadline=performance.now()+15000;
     while(stable<3&&performance.now()<deadline){await new Promise(requestAnimationFrame);const current=svg.getAttribute('viewBox')+':'+JSON.stringify(element.getBoundingClientRect());stable=current===previous?stable+1:0;previous=current;}
@@ -60,7 +60,7 @@ async function circlePoint(circle:Locator,region:'circle'|'title'|'body'='circle
     const root=element.getRootNode() as ShadowRoot;const host=root.host;
     const titles=[...svg.querySelectorAll<SVGTextElement>(`text[data-label-for="${(element as SVGCircleElement).dataset.index}"]`)];
     function exposed(localX:number,localY:number){
-      const x=localX,y=localY;
+      const x=Math.round(localX),y=Math.round(localY);
       if(x<0||y<0||x>=ownerWindow.innerWidth||y>=ownerWindow.innerHeight)return null;
       if(root.elementFromPoint(x,y)!==element)return null;
       if(element.ownerDocument.elementFromPoint(x,y)!==host)return null;
@@ -69,16 +69,19 @@ async function circlePoint(circle:Locator,region:'circle'|'title'|'body'='circle
     if(region==='title'){
       for(const title of titles)for(let index=0;index<title.getNumberOfChars();index++){
         const glyph=title.getExtentOfChar(index);if(!glyph.width||!glyph.height)continue;
-        const centre=new DOMPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2).matrixTransform(title.getScreenCTM()!);
-        const point=exposed(centre.x,centre.y);if(point)return point;
+        const transform=title.getScreenCTM();if(!transform)continue;
+        const centre=new DOMPoint(glyph.x+glyph.width/2,glyph.y+glyph.height/2).matrixTransform(transform);
+        const point=exposed(centre.x,centre.y);
+        if(point&&title.getCharNumAtPosition(new DOMPoint(point.x,point.y).matrixTransform(transform.inverse()))>=0)return point;
       }
       throw new Error('The title has no exposed character in the visible browser area.');
     }
-    for(const fraction of [.999,.997,.995,.99,.98,.95,.9,.75,.5])for(let angle=0;angle<360;angle+=15){
+    for(const fraction of [.95,.9,.85,.75,.65,.5,.98,.99,.995,.999])for(let angle=0;angle<360;angle+=15){
       const localX=bounds.x+bounds.width/2+Math.cos(angle*Math.PI/180)*bounds.width*fraction/2;
       const localY=bounds.y+bounds.height/2+Math.sin(angle*Math.PI/180)*bounds.height*fraction/2;
-      if(region==='body'&&titles.some(title=>{const box=title.getBoundingClientRect();return localX>=box.left&&localX<=box.right&&localY>=box.top&&localY<=box.bottom;}))continue;
-      const point=exposed(localX,localY);if(point)return point;
+      const point=exposed(localX,localY);if(!point)continue;
+      if(region==='body'&&titles.some(title=>{const box=title.getBoundingClientRect();return point.x>=box.left&&point.x<=box.right&&point.y>=box.top&&point.y<=box.bottom;}))continue;
+      return point;
     }
     throw new Error('The circle has no exposed point in the visible browser area.');
   },region);
@@ -226,7 +229,20 @@ async function formattingMode(page:Page){const button=page.getByRole('button',{n
 async function openFilters(page:Page){await expandSidebar(page);const details=page.locator('.filters details');if(await details.getAttribute('open')===null)await details.locator('summary').click();}
 async function openImages(page:Page){await expandSidebar(page);const images=page.locator('details.image-actions');if(await images.getAttribute('open')===null)await images.locator('summary').click();}
 async function saveFormat(page:Page,format:string){await expandSidebar(page);if(['SVG','PNG','HTML'].includes(format))await openImages(page);await page.getByRole('button',{name:`Save ${format==='Markdown'?'MD':format}`,exact:true}).click();}
-async function editTask(page:Page,title:string){const editor=page.getByRole('dialog',{name:'Edit task',exact:true});await expect(editor).toBeHidden();const selected=await page.locator('header.top nav a[aria-current=page]').first().textContent();if(selected==='Board'){await page.getByRole('button',{name:title,exact:true}).click();}else{const circle=tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true});if(!await circle.isVisible())await page.getByRole('navigation',{name:'Task path'}).getByRole('button').first().click();await doubleClickCircle(circle,'body');}await expect(editor).toBeVisible();await expect(editor.getByLabel('Title',{exact:true})).toHaveValue(title);}
+async function editTask(page: Page, title: string) {
+  const editor = page.getByRole('dialog', { name: 'Edit task', exact: true });
+  await expect(editor).toBeHidden();
+  if (new URL(page.url()).hash === '#board') {
+    const board = page.getByRole('region', { name: 'Status board', exact: true });
+    await board.getByRole('button', { name: title, exact: true }).click();
+  } else {
+    const circle = tree(page).getByRole('button', { name: `Bubble ${title}`, exact: true });
+    if (!await circle.isVisible()) await page.getByRole('navigation', { name: 'Task path' }).getByRole('button').first().click();
+    await doubleClickCircle(circle, 'body');
+  }
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel('Title', { exact: true })).toHaveValue(title);
+}
 test('F1 F9 deployed Authentik groups grant TODO administration through the single public port',async({page,browser})=>{
   const provider=process.env.TODO_IDENTITY_URL??`${appOrigin}/auth`;
   const headers={Authorization:'Bearer local-test-bootstrap-token'};
@@ -464,7 +480,7 @@ test('F1 unmapped sign-in retains recovery controls and provider logout permits 
   await page.getByRole('link',{name:'Log out of authentik',exact:true}).click();
   await expect(page.locator('input[name="uidField"]')).toBeVisible();
   await expect.poll(async()=>(await page.request.get(`${provider}/api/v3/core/users/me/`)).status()).toBe(403);
-  await page.goto(appURL);await login(page);
+  await login(page);
   expect((await(await page.request.get(`${appBase}/api/me`)).json()).user.username).toBe('akadmin');
   const response=await page.goto(`${appURL}/auth/callback?error=access_denied`);
   expect(response!.status()).toBe(400);await expect(page.getByRole('alert')).toContainText('Sign-in was declined');
@@ -687,7 +703,7 @@ test('F2 F6 F8 two tabs, conflicts, persisted history and restored descriptions 
 
   await context.setOffline(true);
   await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
-  await expect(page.getByText('Reconnecting', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reconnecting', exact: true })).toBeVisible();
   await expect.poll(() => activeSubscriptions().length).toBe(0);
   const me = await (await page.request.get(`${appBase}/api/me`)).json();
   const task = (await (await page.request.get(`${projectPath}/tasks`)).json())[0];
@@ -701,8 +717,8 @@ test('F2 F6 F8 two tabs, conflicts, persisted history and restored descriptions 
   await context.setOffline(false);
   await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
   await expect(other.getByRole('button', { name: 'Changed while disconnected', exact: true })).toBeVisible();
-  await expect(page.getByText('Live', { exact: true })).toBeVisible();
-  await expect(other.getByText('Live', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Live', exact: true })).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Live', exact: true })).toBeVisible();
   await expect.poll(() => activeSubscriptions().map(({ socket, sequences }) => ({
     after: new URL(socket.url()).searchParams.get('after'),
     sequences,
@@ -1074,31 +1090,43 @@ test('F4 F5 F7 narrow screens retain every view without horizontal scrolling',as
     expect(await page.locator('html').evaluate(measure)).toEqual([]);
     const iframe=page.locator('.task-tree-host');if(await iframe.isVisible())expect(await page.locator('.task-tree-host').evaluate(measure)).toEqual([]);
   }
-  async function tab(name:string){await expandSidebar(page);await page.getByRole('tab',{name,exact:true}).click();}
+  async function switchView(name: string) {
+    const collapse = page.getByRole('button', { name: 'Collapse sidebar', exact: true });
+    if (await collapse.isVisible()) await collapse.click();
+    await openView(page, name);
+    await expect(page.locator('header.top #primary-navigation').getByRole('link', {
+      name, exact: true, includeHidden: true,
+    })).toHaveAttribute('aria-current', 'page');
+  }
   for(const width of [320,360,390,480,667,768]){
-    await page.setViewportSize({width,height:width===667?375:844});await tab('Bubbles');
+    await page.setViewportSize({width,height:width===667?375:844});await switchView('Bubbles');
     const legend=tree(page).locator('details.tree-legend');await expect(legend).not.toHaveAttribute('open');
     const chart=await tree(page).locator('#chart').boundingBox();const frame=await page.locator('.task-tree-host').boundingBox();expect(chart!.width).toBeGreaterThan(frame!.width-20);expect(chart!.y-frame!.y).toBeLessThan(20);await noPan();
     await page.keyboard.press('Escape');await legend.getByText('Legend',{exact:true}).click();await expect(tree(page).locator('#status')).toBeVisible();await noPan();await legend.getByText('Legend',{exact:true}).click();
     await tree(page).getByRole('button',{name:'Bubble Parent',exact:true}).press('Enter');await expect(page.locator('.task-tree-host')).toHaveAttribute('data-host-reference','mobile-parent');await circlePoint(tree(page).getByRole('button',{name:`Bubble ${title}`,exact:true}));await tree(page).locator('main').click({position:{x:1,y:1}});await expect(page.getByRole('combobox',{name:'Task level',exact:true})).toHaveValue('');
-    await tab('Board');await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await expect(page.getByTestId('task-card')).toHaveCount(7);
+    await switchView('Board');await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await expect(page.getByTestId('task-card')).toHaveCount(7);
     const columns=await page.locator('.board-column').evaluateAll(elements=>elements.map(element=>{const box=element.getBoundingClientRect();return{x:box.x,width:box.width,top:box.top,bottom:box.bottom};}));
     for(let index=1;index<columns.length;index++){expect(Math.abs(columns[index].x-columns[0].x)).toBeLessThan(1);expect(columns[index].top).toBeGreaterThanOrEqual(columns[index-1].bottom);}
     const levels=page.getByRole('combobox',{name:'Task level',exact:true});await expect(levels.locator('option:checked')).toHaveText('Parent');await noPan();
     await levels.selectOption('');await expect(page.getByTestId('task-card')).toHaveCount(1);await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await page.getByRole('button',{name:'Parent level',exact:true}).click();await expect(page.getByTestId('task-card')).toHaveCount(1);
-    for(const name of ['History','Sprints','Members']){await tab(name);await noPan();}
+    for(const name of ['History','Sprints','Members']){await switchView(name);await noPan();}
     if(width===320||width===390||width===667){
-      await tab('Board');await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await page.getByRole('button',{name:title,exact:true}).click();await expect(page.locator('.milkdown .ProseMirror')).toBeVisible();await noPan();
+      await switchView('Board');await page.getByRole('button',{name:'Parent',exact:true}).dblclick();await page.getByRole('button',{name:title,exact:true}).click();await expect(page.locator('.milkdown .ProseMirror')).toBeVisible();await noPan();
       const fields=await page.locator('.task-fields').boundingBox();const content=await page.locator('.editor-content').boundingBox();expect(content!.y).toBeGreaterThanOrEqual(fields!.y+fields!.height);
       await page.getByRole('button',{name:'Link',exact:true}).click();await expect(page.getByPlaceholder('Paste link...')).toBeVisible();await noPan();await page.getByPlaceholder('Paste link...').press('Escape');
       await page.getByRole('button',{name:'Markdown source',exact:true}).click();await expect(page.getByLabel('Details Markdown')).toHaveValue(details);await noPan();await page.getByRole('tab',{name:'Task history',exact:true}).click();await noPan();
       await page.screenshot({path:info.outputPath(`mobile-editor-${width}.png`),fullPage:true});await page.getByRole('button',{name:'Cancel',exact:true}).click();
     }
-    await tab('Bubbles');await page.getByRole('combobox',{name:'Task level',exact:true}).selectOption('');
+    await switchView('Bubbles');await page.getByRole('combobox',{name:'Task level',exact:true}).selectOption('');
     await page.screenshot({path:info.outputPath(`mobile-bubbles-${width}.png`),fullPage:true});
-    await tab('Board');await page.screenshot({path:info.outputPath(`mobile-board-${width}.png`),fullPage:true});
+    await switchView('Board');await page.screenshot({path:info.outputPath(`mobile-board-${width}.png`),fullPage:true});
   }
-  await page.setViewportSize({width:1440,height:900});await tab('Board');expect(await page.locator('.board-column').evaluateAll(elements=>elements.every(element=>Math.abs(element.getBoundingClientRect().top-elements[0].getBoundingClientRect().top)<1))).toBe(true);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await switchView('Board');
+  const desktopColumns = page.locator('.board-column');
+  await expect(desktopColumns.first()).toBeVisible();
+  expect(await desktopColumns.evaluateAll(elements => elements.every(element =>
+    Math.abs(element.getBoundingClientRect().top - elements[0].getBoundingClientRect().top) < 1))).toBe(true);
 });
 test('F1 account language changes the interface and survives reload', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1376,7 +1404,7 @@ test('F7 viewport editor, persistent formatting toolbar and primary actions firs
   const geometry=await dialog.evaluate(element=>{const box=element.getBoundingClientRect();return{width:box.width,height:box.height,viewport:innerWidth,scroll:element.scrollHeight,client:element.clientHeight,footer:element.querySelector('footer')!.getBoundingClientRect().bottom,screen:innerHeight};});
   expect(geometry.width).toBeGreaterThan(geometry.viewport*.95);expect(geometry.scroll).toBeLessThanOrEqual(geometry.client+1);expect(geometry.footer).toBeLessThanOrEqual(geometry.screen);
   const rootFont=await page.locator('html').evaluate(element=>parseFloat(getComputedStyle(element).fontSize));
-  const preferences=await page.addStyleTag({content:'html { font-size:125%; } :root { --palette-blue:rgb(116, 56, 186); }'});
+  const preferences=await page.addStyleTag({content:'html { font-size:125%; } :root { --blue-deep:rgb(116, 56, 186); }'});
   await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await dialog.getByLabel('Details Markdown').fill('## Section\n\nParagraph\n\n### Subsection\n\nMore text');await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();
   const type=await dialog.evaluate(element=>{const style=(selector:string)=>getComputedStyle(element.querySelector(selector)!);return{root:parseFloat(getComputedStyle(document.documentElement).fontSize),field:parseFloat(style('input').fontSize),paragraph:parseFloat(style('.ProseMirror p').fontSize),heading:parseFloat(style('.ProseMirror h2').fontSize),subheading:parseFloat(style('.ProseMirror h3').fontSize),before:parseFloat(style('.ProseMirror h2').marginBlockStart),after:parseFloat(style('.ProseMirror h2').marginBlockEnd),line:parseFloat(style('.ProseMirror p').lineHeight),accent:style('button.primary').backgroundColor};});
   expect(type.root).toBeCloseTo(rootFont*1.25);expect(type.field).toBe(type.root);expect(type.paragraph).toBe(type.root);expect(type.subheading).toBe(type.root);expect(type.heading).toBeCloseTo(type.root*1.2);expect(type.before).toBe(0);expect(type.after).toBeCloseTo(type.line/2);expect(type.accent).toBe('rgb(116, 56, 186)');
@@ -1497,7 +1525,11 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   await login(page);await project(page);
   await seedTasks(page,`# Ordered Work ${test.info().project.name} ${Date.now()}\n\n- ⏳M3 Parent - Parent Work #parent\n  - ⬜H2 20261115 Child - Child Work #child ^\n    - 📄L1 Leaf - Leaf Work #leaf\n- ✅M1 Other - Other Work #other\n`);
   await openView(page, 'List');
-  const tabs=await page.getByRole('tablist',{name:'Project views'}).getByRole('tab').allTextContents();expect(tabs).toEqual(['Bubbles','Board','List','Sprints','History','Members','Settings']);
+  const header=page.locator('header.top');
+  await expect(header.locator('#primary-navigation a')).toHaveText(['Bubbles','Board','List','Sprints','History','Members']);
+  await openAccountMenu(page);
+  await expect(header.locator('.account-panel').getByRole('link',{name:'Settings',exact:true})).toBeVisible();
+  await header.locator('button.account-button').click();
   const list=page.getByRole('region',{name:'Markdown task list'});const rows=list.locator('[data-task-row]');
   const mirror=await context.newPage();await mirror.goto(page.url());await expect(mirror.getByRole('button',{name:'Add task',exact:true})).toBeEnabled();await openView(mirror, 'List');
   await mirror.getByRole('button',{name:'Move Child',exact:true}).focus();
@@ -1526,7 +1558,7 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   await dragTo(list.locator('[data-reference="other"] > .list-row'),.5);
   await expect(list.locator('[data-reference="child"]')).toHaveAttribute('data-parent',await list.locator('[data-reference="other"]').getAttribute('data-task-id') as string);
   await expect(list.locator('[data-reference="leaf"]')).toHaveAttribute('data-parent',await list.locator('[data-reference="child"]').getAttribute('data-task-id') as string);
-  await expect(mirror.locator('[data-reference="other"] [data-reference="child"] [data-reference="leaf"]')).toBeVisible();await expect(mirror.getByRole('button',{name:'Move Child',exact:true})).toBeFocused();await expect(mirror.getByRole('tab',{name:'List',exact:true})).toHaveAttribute('aria-selected','true');await mirror.close();
+  await expect(mirror.locator('[data-reference="other"] [data-reference="child"] [data-reference="leaf"]')).toBeVisible();await expect(mirror.getByRole('button',{name:'Move Child',exact:true})).toBeFocused();await expect(mirror.locator('header.top #primary-navigation').getByRole('link',{name:'List',exact:true})).toHaveAttribute('aria-current','page');await mirror.close();
   const beforeInvalid=await(await page.request.get(base)).json();await dragTo(list.locator('[data-reference="leaf"] > .list-row'),.5);await expect(list.getByRole('status')).toContainText('Move cancelled');expect((await(await page.request.get(base)).json()).sequence).toBe(beforeInvalid.sequence);
   await page.reload();await openView(page, 'List');await expect(list.locator('[data-reference="other"] [data-reference="child"] [data-reference="leaf"]')).toBeVisible();
   await list.getByRole('button',{name:'Move Child',exact:true}).press('Space');await list.getByRole('button',{name:'Move Child',exact:true}).press('Escape');
@@ -1563,11 +1595,15 @@ test('F1 F3 F4 F5 F12 F13 configurable workflow persists shared styles, ordered 
   expect(original.permissions).toHaveLength(20);expect(new Set(original.permissions).size).toBe(20);
   expect(original.configuration.statuses.map((item:any)=>item.label)).toEqual(['Open','Planned','In Work','Merged','Staged','Deployed','Waiting','Dropped']);
   expect(original.configuration.roles.map((item:any)=>item.label)).toEqual(['Viewer','Developer','Project Manager','Administrator']);
+  await openAccountMenu(page);
   await expect(page.getByRole('link',{name:'My profile',exact:true})).toHaveAttribute('href',/\/auth\/if\/user\/#\/settings$/);
   await expect(page.getByRole('link',{name:'User management',exact:true})).toHaveAttribute('href',/\/auth\/if\/admin\/#\/core\/users$/);
   const readContext=await browser.newContext();const reader=await readContext.newPage();
   try{
-    await login(reader,'reader');await expect(reader.getByRole('link',{name:'My profile',exact:true})).toBeVisible();await expect(reader.getByRole('link',{name:'User management',exact:true})).toHaveCount(0);
+    await login(reader, 'reader');
+    await openAccountMenu(reader);
+    await expect(reader.getByRole('link', { name: 'My profile', exact: true })).toBeVisible();
+    await expect(reader.getByRole('link', { name: 'User management', exact: true })).toHaveCount(0);
     const readonly=await(await reader.request.get(`${appBase}/api/me`)).json();expect(Object.keys(readonly.configuration).sort()).toEqual(['border_color','priorities','statuses','version']);
     const denied=await reader.request.post(`${appBase}/api/settings`,{headers:{'X-CSRF-Token':readonly.csrf_token,Origin:appOrigin},data:original.configuration});expect(denied.status()).toBe(403);
     await openView(page, 'Settings');
