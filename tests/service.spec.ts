@@ -1416,7 +1416,17 @@ test('F7 viewport editor, persistent formatting toolbar and primary actions firs
   async function plain(){await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await dialog.getByLabel('Details Markdown').fill('Toolbar text');await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await editor.click();await editor.press('ControlOrMeta+A');}
   for(const [button,selector]of [['Italic','em'],['Strikethrough','del'],['Inline code','code'],['Heading 2','h2'],['Heading 3','h3'],['Heading 4','h4'],['Heading 5','h5'],['Heading 6','h6'],['Bullet list','ul li'],['Numbered list','ol li'],['Task list','li:has(.label.unchecked)'],['Quote','blockquote'],['Horizontal rule','hr'],['Code block','.milkdown-code-block .cm-content'],['Table','table']]){
     await plain();if(button.startsWith('Heading'))await dialog.locator('.top-bar-heading-button').click();await dialog.getByRole('button',{name:button,exact:true}).click();
-    const output=button==='Table'?editor.getByRole('table'):editor.locator(selector).first();await expect(output).toBeVisible();
+    const output=button==='Table'?editor.getByRole('table'):editor.locator(selector).first();
+    if (button === 'Horizontal rule' && !await output.isVisible()) {
+      const geometry = await output.evaluateAll(rules => rules.map(rule => {
+        const bounds = rule.getBoundingClientRect();
+        const style = getComputedStyle(rule);
+        return { width: bounds.width, height: bounds.height, display: style.display, visibility: style.visibility,
+          border: style.borderBlockStart, sharedBorder: style.getPropertyValue('--border'), selected: rule.classList.contains('ProseMirror-selectednode') };
+      }));
+      console.log(`Horizontal rule geometry: ${JSON.stringify(geometry)}`);
+    }
+    await expect(output).toBeVisible();
     if(button==='Table'){await expect(output.getByRole('row')).toHaveCount(3);await expect(output.getByRole('columnheader')).toHaveCount(3);await expect(output.getByRole('cell')).toHaveCount(6);}
     else if(button!=='Horizontal rule')await expect(output).toContainText('Toolbar text');
   }

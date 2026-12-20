@@ -57,7 +57,7 @@ const states={
     {action:'fill',target:{label:'Title',exact:true,within:{css:'dialog.task-editor[open]'}},value:'Retained conflict draft',label:'Enter the first-tab draft'},
     {action:'usePage',name:'remote'},
     edit,
-    {action:'fill',target:{label:'Description',exact:true,within:{css:'dialog.task-editor[open]'}},value:'Changed from the second tab',label:'Edit the task in the second tab'},
+    {action:'fill',target:{role:'textbox',name:'Description',exact:true,within:{css:'dialog.task-editor[open]'}},value:'Changed from the second tab',label:'Edit the task in the second tab'},
     click('dialog.task-editor[open] button:text-is("Save task")'),
     {action:'expectHidden',target:{css:'dialog.task-editor'},label:'Wait for the second-tab save'},
     {action:'usePage',name:'main'},

@@ -1,14 +1,14 @@
 [package]
 name = "todo"
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 license = "MIT"
 
 [dependencies]
-mrw-web = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16", features = ["markdown", "oidc"] }
-mrw-tree = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16" }
-mrw-assets = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16" }
-mrw-time = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16" }
+mrw-web = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18", features = ["markdown", "oidc"] }
+mrw-tree = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18" }
+mrw-assets = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18" }
+mrw-time = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18" }
 axum = { version = "0.8", features = ["ws", "macros"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -27,10 +27,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures-util = "0.3"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-mrw-ui = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16", features = ["browser-bridge"] }
+mrw-ui = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18", features = ["browser-bridge"] }
 
 [patch.crates-io]
-paste = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.16" }
+paste = { git = "https://github.com/mwaeckerlin/lib-rust.git", tag = "v0.1.18" }
 # SECURITY-WORKAROUND: RUSTSEC-2023-0071, reviewed 2026-11-29, next review 2026-12-31; remove when the project moves to SQLx 0.9.1 or later (SECURITY-WORKAROUNDS.md).
 sqlx-mysql = { path = "vendor/sqlx-mysql" }
 # SECURITY-WORKAROUND: RUSTSEC-2026-0459, reviewed 2026-11-29, next review 2026-12-31; remove when SQLx requires libsqlite3-sys 0.39 or later (SECURITY-WORKAROUNDS.md).

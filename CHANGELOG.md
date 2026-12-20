@@ -1,3 +1,7 @@
+- 2026-12-20 **0.1.23**
+    - Use the shared library's corrected Markdown source width and block layout.
+    - Locate the second tab's populated description by its accessible role in the visual conflict check.
+
 - 2026-12-20 **0.1.22**
     - Keep task editor fields and formatted text within narrow viewports and display Markdown rules through the shared workspace styles.
     - Wait for the editable list and live sessions before capturing moves and concurrent edits.
