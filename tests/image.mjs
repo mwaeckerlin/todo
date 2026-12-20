@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { treeFonts } from '../scripts/library-assets.mjs';
 import { recordedInput } from './fixture-input.mjs';
 function docker(args, input) { const r=spawnSync('docker',args,{input,encoding:'utf8',timeout:120000,maxBuffer:64*1024*1024});if(r.status!==0)throw new Error(r.stderr);return r.stdout; }
 const image=JSON.parse(docker(['image','inspect','mwaeckerlin/todo']))[0];
@@ -25,8 +26,7 @@ try {
   assert.ok(!binary.includes('Each child in a list should have a unique'),'The embedded React bundle must not contain the development warnings');
   const spec=docker(['run','--rm','--pull=never','mwaeckerlin/todo','--openapi']);
   assert.ok(JSON.parse(spec).paths['/api/projects/{project}/tasks/{task}/revert']);
-  const fonts={};
-  for(const name of ['NotoSans-Regular.ttf','NotoSans-Bold.ttf'])fonts[name]=(await readFile(path.join('renderer/fonts',name))).toString('base64');
+  const fonts = await treeFonts();
   const expand=text=>Object.entries(fonts).reduce((value,[name,data])=>value.replaceAll(`{{${name}}}`,data),text);
   const fixtures=[];
   for(const directory of ['tests/fixtures/renderer','artifacts/renderer-reference']){

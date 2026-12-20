@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -24,4 +25,18 @@ export function cratePath(name) {
 
 export function assetPath() {
   return process.env.MRW_UI_ASSETS ?? cratePath('mrw-assets');
+}
+
+export function treeCodePath() {
+  return process.env.MRW_TREE_CODE ?? join(cratePath('mrw-tree'), 'renderer');
+}
+
+export async function treeFonts() {
+  const directory = join(treeCodePath(), 'fonts');
+  const names = ['NotoSans-Regular.ttf', 'NotoSans-Bold.ttf'];
+  const entries = await Promise.all(names.map(async name => [
+    name,
+    (await readFile(join(directory, name))).toString('base64'),
+  ]));
+  return Object.fromEntries(entries);
 }

@@ -4,16 +4,29 @@ import path from 'node:path';
 const url=(await readFile('artifacts/visual-url.txt','utf8')).trim();
 function docker(args,allowed=false){const r=spawnSync('docker',args,{encoding:'utf8',maxBuffer:16*1024*1024});if(r.status!==0&&!allowed)throw new Error(r.stderr||r.stdout);if(r.stdout)console.log(r.stdout.slice(-2000));return r.stdout.trim();}
 const click=css=>({action:'click',target:{css}});
-const expand={...click('button[aria-label="Expand sidebar"]'),when:{visible:{css:'button[aria-label="Expand sidebar"]'}}};
+const clickIfVisible = css => ({ ...click(css), when: { visible: { css } } });
+const expand = clickIfVisible('button[aria-label="Expand sidebar"]');
+const headerReady = {
+  action: 'waitForSelector',
+  target: { css: 'header.top:is([data-inline-groups], [data-layout="compact"], [data-layout="tight"])' },
+  state: 'visible',
+};
+const navigation = view => [
+  headerReady,
+  clickIfVisible('header.top button.menu-button[aria-expanded="false"]'),
+  click(`header.top #primary-navigation a[href="#${view}"]`),
+];
+const accountMenu = [headerReady, clickIfVisible('header.top button.account-button[aria-expanded="false"]')];
+const apiReference = 'header.top .account-panel a[href$="/api/docs"]';
 const edit={action:'press',target:{css:'[aria-label="Bubble Delivery updated"]'},key:'F2'};
 const states={
-  list:[expand,click('[role="tab"]:has-text("List")')],
-  listmove:[expand,click('[role="tab"]:has-text("List")'),{action:'press',target:{css:'.markdown-list > ul > li:first-child > .list-row > .list-handle'},key:'Space'}],
-  bubbles:[],legend:[{action:'click',target:{css:'details.tree-legend > summary'},when:{visible:{css:'details.tree-legend > summary'}}}],board:[expand,click('[role="tab"]:has-text("Board")')],history:[expand,click('[role="tab"]:has-text("History")')],
-  children:[expand,click('[role="tab"]:has-text("Board")'),click('[role=link][aria-label="Open children of Delivery updated"]')],
+  list:[expand,...navigation('list')],
+  listmove:[expand,...navigation('list'),{action:'press',target:{css:'.markdown-list > ul > li:first-child > .list-row > .list-handle'},key:'Space'}],
+  bubbles:[],legend:[clickIfVisible('details.tree-legend > summary')],board:[expand,...navigation('board')],history:[expand,...navigation('history')],
+  children:[expand,...navigation('board'),click('[role=link][aria-label="Open children of Delivery updated"]')],
   editor:[edit],dependencies:[edit,click('button[aria-label="Show dependencies"]')],markdown:[edit,click('button:has-text("Markdown source")')],
   revisions:[edit,click('[role="tab"]:has-text("Task history")')],
-  sprints:[expand,click('[role="tab"]:has-text("Sprints")')],members:[expand,click('[role="tab"]:has-text("Members")')],settings:[expand,click('[role="tab"]:has-text("Settings")')],
+  sprints:[expand,...navigation('sprints')],members:[expand,...navigation('members')],settings:[expand,...accountMenu,click('header.top .account-panel a[href="#settings"]')],
   sidebar:[expand],collapsed:[expand,click('button[aria-label="Collapse sidebar"]')],
   filters:[expand,click('.filters summary')],
   rename:[expand,click('button[aria-label="Rename project"]')],
@@ -22,14 +35,14 @@ const states={
   context:[{action:'press',target:{css:'[aria-label="Bubble Delivery updated"]'},key:'Shift+F10'}],
   hover:[{action:'hover',target:{css:'[aria-label="Bubble Task 1.1"]'}}],
   conflict:[
-    expand,{action:'expectPopup',name:'remote',trigger:{action:'click',target:{css:'a[href$="/api/docs"]'},button:'middle'}},
+    expand,...accountMenu,{action:'expectPopup',name:'remote',trigger:{...click(apiReference),button:'middle'}},
     {action:'waitForSelector',target:{css:'#operations article:first-child'},state:'visible'},
     {action:'goto',url},{action:'waitForSelector',target:{css:'[aria-label="Bubble Delivery updated"]'},state:'visible'},
     {action:'usePage',name:'main'},click('button[aria-label="Collapse sidebar"]'),edit,{action:'fill',target:{label:'Title',exact:true},value:'Retained conflict draft'},
-    {action:'usePage',name:'remote'},edit,{action:'fill',target:{label:'Title',exact:true},value:'Delivery updated'},click('button:text-is("Save task")'),{action:'expectHidden',target:{css:'dialog.task-editor'}},
+    {action:'usePage',name:'remote'},edit,{action:'fill',target:{label:'Description',exact:true},value:'Changed from the second tab'},click('button:text-is("Save task")'),{action:'expectHidden',target:{css:'dialog.task-editor'}},
     {action:'usePage',name:'main'},{action:'waitForSelector',target:{css:'dialog.task-editor > .notice'},state:'visible'},{action:'closePage',name:'remote'}
   ],
-  api:[expand,click('a[href$="/api/docs"]')],
+  api:[expand,...accountMenu,click(apiReference)],
   signin:[],signinerror:[]
 };
 const readySelectors={bubbles:'.task-tree-host',board:'.board',history:'.history-list > li:first-child > button',editor:'.milkdown .ProseMirror',markdown:'label:has-text("Details Markdown") textarea',revisions:'.history-list > li:first-child > button',sprints:'label:has-text("Sprint title") input',members:'.members label:first-of-type select',sidebar:'.project-sidebar',collapsed:'button[aria-label="Expand sidebar"]',filters:'.filter-fields',rename:'.project-dialog',link:'.milkdown-link-edit[data-show="true"] input',context:'.context-menu',hover:'[role="tooltip"]',api:'#operations article:first-child'};

@@ -1,12 +1,9 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assetPath, cratePath } from './library-assets.mjs';
+import { assetPath, treeCodePath } from './library-assets.mjs';
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
-export function treeCodePath() {
-  return process.env.MRW_TREE_CODE ?? join(cratePath('mrw-tree'), 'renderer');
-}
 const tree = treeCodePath();
 const assets = assetPath();
 const treeStyle = readFileSync(join(assets, 'tree-theme.css'), 'utf8');

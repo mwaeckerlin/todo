@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { treeFonts } from '../scripts/library-assets.mjs';
 import { recordedInput } from './fixture-input.mjs';
 
 const check=process.argv.includes('--check');
@@ -12,8 +13,7 @@ if(!image)throw new Error('Name the image that contains the Python renderer: npm
 const directory='tests/fixtures/renderer';
 // The Rust renderer's font family and its title for a drawing without a project name.
 const [family,untitled]=['TaskTree','Task Tree'];
-const fonts={};
-for(const name of ['NotoSans-Regular.ttf','NotoSans-Bold.ttf'])fonts[name]=(await readFile(path.join('renderer/fonts',name))).toString('base64');
+const fonts = await treeFonts();
 
 function draw(input){
   const result=spawnSync('docker',['run','--rm','-i','--pull=never','--network','none','--read-only','--workdir','/app','--entrypoint','/usr/bin/python3',image,'/app/renderer/render.py'],{input,encoding:'utf8',maxBuffer:256*1024*1024,timeout:600000});

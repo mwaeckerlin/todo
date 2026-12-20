@@ -1,3 +1,7 @@
+- 2026-12-20 **0.1.21**
+    - Keep the board and project controls within narrow screens and print bubble charts without the navigation header.
+    - Display Markdown separators in the shared editor. Use the shared navigation and renderer assets in browser checks.
+
 - 2026-12-20 **0.1.20**
     - Correct responsive sidebar, board, preview and editor layouts through lib-rust.
     - Check live, editing and navigation behaviour through the shared controls in both browsers.

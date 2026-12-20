@@ -55,8 +55,11 @@ test('F9 the command line repairs, catches up and resumes a nested journal in ex
   ].join('\n'), { mode: 0o755 });
   assert.equal(spawnSync('git', ['init', '-q'], { cwd: repository }).status, 0);
   writeFileSync(path.join(repository, 'source.txt'), 'one'); writeFileSync(path.join(repository, '.gitignore'), 'cycles/\nfrontend/dist/\n');
-  // The backend command needs the built frontend the service embeds; this checkout has it already.
-  mkdirSync(path.join(repository, 'frontend', 'dist'), { recursive: true }); writeFileSync(path.join(repository, 'frontend', 'dist', 'index.html'), '');
+  const dist = path.join(repository, 'frontend', 'dist');
+  mkdirSync(path.join(dist, 'pkg'), { recursive: true });
+  // Fake cargo needs the frontend readiness files without their compiled contents.
+  writeFileSync(path.join(dist, 'index.html'), '');
+  writeFileSync(path.join(dist, 'pkg', 'mrw_ui.js'), '');
   const entry = fileURLToPath(new URL('./entry.mjs', import.meta.url));
   const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TODO_TEST_')));
   const cli = (journal, args = [], extra = {}) => {

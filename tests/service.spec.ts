@@ -1406,8 +1406,9 @@ test('F7 viewport editor, persistent formatting toolbar and primary actions firs
   const rootFont=await page.locator('html').evaluate(element=>parseFloat(getComputedStyle(element).fontSize));
   const preferences=await page.addStyleTag({content:'html { font-size:125%; } :root { --blue-deep:rgb(116, 56, 186); }'});
   await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();await dialog.getByLabel('Details Markdown').fill('## Section\n\nParagraph\n\n### Subsection\n\nMore text');await dialog.getByRole('button',{name:'Markdown source',exact:true}).click();
-  const type=await dialog.evaluate(element=>{const style=(selector:string)=>getComputedStyle(element.querySelector(selector)!);return{root:parseFloat(getComputedStyle(document.documentElement).fontSize),field:parseFloat(style('input').fontSize),paragraph:parseFloat(style('.ProseMirror p').fontSize),heading:parseFloat(style('.ProseMirror h2').fontSize),subheading:parseFloat(style('.ProseMirror h3').fontSize),before:parseFloat(style('.ProseMirror h2').marginBlockStart),after:parseFloat(style('.ProseMirror h2').marginBlockEnd),line:parseFloat(style('.ProseMirror p').lineHeight),accent:style('button.primary').backgroundColor};});
-  expect(type.root).toBeCloseTo(rootFont*1.25);expect(type.field).toBe(type.root);expect(type.paragraph).toBe(type.root);expect(type.subheading).toBe(type.root);expect(type.heading).toBeCloseTo(type.root*1.2);expect(type.before).toBe(0);expect(type.after).toBeCloseTo(type.line/2);expect(type.accent).toBe('rgb(116, 56, 186)');
+  const type=await dialog.evaluate(element=>{const style=(selector:string)=>getComputedStyle(element.querySelector(selector)!);return{root:parseFloat(getComputedStyle(document.documentElement).fontSize),field:parseFloat(style('input').fontSize),paragraph:parseFloat(style('.ProseMirror p').fontSize),heading:parseFloat(style('.ProseMirror h2').fontSize),subheading:parseFloat(style('.ProseMirror h3').fontSize),before:parseFloat(style('.ProseMirror h2').marginBlockStart),after:parseFloat(style('.ProseMirror h2').marginBlockEnd),line:parseFloat(style('.ProseMirror p').lineHeight)};});
+  expect(type.root).toBeCloseTo(rootFont*1.25);expect(type.field).toBe(type.root);expect(type.paragraph).toBe(type.root);expect(type.subheading).toBe(type.root);expect(type.heading).toBeCloseTo(type.root*1.2);expect(type.before).toBe(0);expect(type.after).toBeCloseTo(type.line/2);
+  await expect.poll(() => dialog.locator('button.primary').first().evaluate(element => getComputedStyle(element).backgroundColor)).toBe('rgb(116, 56, 186)');
   await page.setViewportSize({width:3840,height:1200});expect(await dialog.locator('input').first().evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBe(type.field);expect(await dialog.locator('.ProseMirror p').first().evaluate(element=>parseFloat(getComputedStyle(element).fontSize))).toBe(type.paragraph);await preferences.evaluate(element=>element.remove());await page.setViewportSize({width:1440,height:900});
   const editor=dialog.locator('.milkdown .ProseMirror');await editor.fill('Toolbar text');await editor.press('ControlOrMeta+A');await dialog.getByRole('button',{name:'Bold',exact:true}).press('Enter');await expect(editor.locator('strong')).toHaveText('Toolbar text');
   await dialog.getByRole('button',{name:'Undo',exact:true}).click();await expect(editor.locator('strong')).toHaveCount(0);await dialog.getByRole('button',{name:'Redo',exact:true}).click();await expect(editor.locator('strong')).toHaveText('Toolbar text');
@@ -1577,10 +1578,36 @@ test('F12 nested Markdown list moves complete subtrees with pointer, keyboard an
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);expect(await list.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   await page.screenshot({path:info.outputPath('nested-list-mobile.png'),fullPage:true});
   // Pointer events use the same captured handle on touch devices.
-  const touch=context.browser()!;const phone=await touch.newContext({viewport:{width:390,height:844},hasTouch:true,storageState:await context.storageState()});const mobile=await phone.newPage();await mobile.goto(page.url());await expandSidebar(mobile);await openView(mobile, 'List');
-  const touchHandle=mobile.getByRole('button',{name:'Move Child',exact:true});const target=mobile.locator('[data-reference="parent"] > .list-row');const a=await touchHandle.boundingBox();const b=await target.boundingBox();
-  await touchHandle.dispatchEvent('pointerdown',{pointerId:9,pointerType:'touch',clientX:a!.x+10,clientY:a!.y+10,bubbles:true});await touchHandle.dispatchEvent('pointermove',{pointerId:9,pointerType:'touch',clientX:b!.x+b!.width/2,clientY:b!.y+b!.height/2,bubbles:true});await touchHandle.dispatchEvent('pointerup',{pointerId:9,pointerType:'touch',bubbles:true});
-  await expect(mobile.locator('[data-reference="parent"] [data-reference="child"] [data-reference="leaf"]')).toBeVisible();await phone.close();
+  const touch = context.browser()!;
+  const phone = await touch.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, storageState: await context.storageState() });
+  try {
+    const mobile = await phone.newPage();
+    await mobile.goto(page.url());
+    const touchHandle = mobile.getByRole('button', { name: 'Move Child', exact: true });
+    const target = mobile.locator('[data-reference="parent"] > .list-row');
+    await expect(touchHandle).toBeVisible();
+    const collapse = mobile.getByRole('button', { name: 'Collapse sidebar', exact: true });
+    if (await collapse.isVisible()) await collapse.click();
+    await expect(mobile.getByRole('complementary', { name: 'Project sidebar' })).toBeHidden();
+    const hitPoint = (locator: Locator) => locator.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      const clientX = rect.x + rect.width / 2;
+      const clientY = rect.y + rect.height / 2;
+      return { clientX, clientY, reachable: element.contains(document.elementFromPoint(clientX, clientY)) };
+    });
+    await expect.poll(async () => (await hitPoint(touchHandle)).reachable && (await hitPoint(target)).reachable).toBe(true);
+    const { clientX: startX, clientY: startY } = await hitPoint(touchHandle);
+    const { clientX: endX, clientY: endY } = await hitPoint(target);
+    const move = mobile.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname.endsWith('/move'));
+    const pointer = { pointerId: 9, pointerType: 'touch', bubbles: true };
+    await touchHandle.dispatchEvent('pointerdown', { ...pointer, clientX: startX, clientY: startY });
+    await touchHandle.dispatchEvent('pointermove', { ...pointer, clientX: endX, clientY: endY });
+    await touchHandle.dispatchEvent('pointerup', pointer);
+    expect((await move).ok()).toBe(true);
+    await expect(mobile.locator('[data-reference="parent"] [data-reference="child"] [data-reference="leaf"]')).toBeVisible();
+  } finally {
+    await phone.close();
+  }
   const readonlyContext=await touch.newContext({baseURL:appURL});const readonly=await readonlyContext.newPage();await login(readonly,'reader');const readerMe=await(await readonly.request.get(`${appBase}/api/me`)).json();const membership=await(await page.request.get(base)).json();
   expect((await page.request.post(`${base}/members`,{headers:{'X-CSRF-Token':csrf,Origin:appOrigin},data:{user_id:readerMe.user.id,role:'member',expected_sequence:membership.sequence}})).ok()).toBe(true);
   await readonly.goto(page.url());await openView(readonly, 'List');const disabled=readonly.locator('.list-handle');await expect(disabled).toHaveCount(4);for(const button of await disabled.all())await expect(button).toBeDisabled();

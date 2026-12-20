@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { frontendBuilt } from './entry.mjs';
-import { treeCodePath } from '../scripts/prepare-renderer.mjs';
+import { treeCodePath } from '../scripts/library-assets.mjs';
+import '../scripts/prepare-renderer.mjs';
 import { join } from 'node:path';
 
 function run(executable, args) {
